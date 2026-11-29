@@ -1,71 +1,73 @@
-# Clinic — specifications
+# Specs
 
-Specs are versioned. Each `vN/` folder is a complete, self-contained, frozen
-snapshot — enough on its own to audit what was built, or to rebuild the system
-from scratch, at that point in time. Nothing in a released version folder is
-edited after the fact; a change becomes a new version.
+`specs/` describes how this system is built and why, organized by domain —
+one file per part of the system, each a living description of its CURRENT
+state. Not versioned snapshots, not a history of changes: just "how does
+this work right now," for someone picking up the codebase cold.
 
-| Version | Status | Covers |
-|---|---|---|
-| [v16](v16/README.md) | **implemented, live-verified in production** | Retrieval recall investigation ("library has it, Consult says no"): a confirmed CLI-ingestion pgvector mirror gap and two orphaned post-delete pgvector rows, both fixed and verified against real production data; a confirmed Reasoner-vs-Checker refusal-strictness asymmetry flagged as an open product decision, not yet changed; a minor Turbo-mode grade-gating inconsistency fixed. Also: Ask the Library's answer prompt no longer reuses the consult-flavored REASONER_SYSTEM (dropped the "Confirm with client"/"Next steps" structure for a plain grounded-answer prompt) |
-| [v15](v15/README.md) | **implemented** | Library studio Finder remodel, dual-mode Folders vs Tags/Categories windows, multi-file uploads (form dialog + direct OS drop), post-ingestion placement dialog with smart suggestions, in-flight ingestion abort, domain-mindful extraction guarding clinical graphs against marketing pollution, real-time SSE progress tracking for Relink/Consolidate, concept graph spatial separation, 100% distance boost, click blooming, data-volume-scaled nodes, context minimap, mobile shell with bottom navigation, opening consult AI summary, 2D rubber-band multi-selection for folders/categories/docs, unified bulk orchestration, and 3-tier visual density toggle |
-| [v14](v14/README.md) | **implemented** | Admin Settings agent model visibility, per-agent token tracking (prompt/completion/total/share), Table/Graph view toggle, and modern SVG chart overhaul (`UsageChart.svelte`) with interactive hover crosshairs and tooltips |
-| [v13](v13/README.md) | **implemented** | Private route redesign: tokens in `app.css` under `.portal` and `.portal-{role}`, per-role palettes (teal/indigo/rose), falling leaves on rail, `.portal-main` canvas isolation, unified `.detail-head`, compact right-click context menu and dialogs |
-| [v12](v12/README.md) | **implemented** | Private-route (dashboard) repaint: token-driven and scoped to `html[data-surface='app']` (solid surfaces, slate sidebar, white header, card-based home pages) |
-| [v11](v11/README.md) | **implemented** | Landing page + public nav redesign: client-facing copy first (a prospective client reads every section before the practitioner-facing one), a new "For practitioners" section carrying the "help more clients" value proposition, three new SVG illustrations (`web/src/lib/components/art/`) instead of a bare icon-card grid, a navbar redesign (underline-wipe link hover, the logo mark no longer sitting in a background box — found live, it was in a red one), and the client signup CTA relabeled "Sign up as a client" (was an unlabeled generic "Get started" next to a practitioner-signup link) |
-| [v10](v10/README.md) | **implemented (partial), live-verified in production** | Drift audit against v9's codebase-only picture, written while implementing v9's candidates against the real VPS for the first time: candidate C's "formalize the local embedder" premise was already half-true (the env override is already the live, deliberate config, not a fallback waiting to be formalized) while Nebius's embeddings endpoint is still down (confirmed directly, `402 insufficient_quota`); candidate F (raise `INGESTION_CONCURRENCY`) checked against the real box (2 vCPUs, one gunicorn worker, embedding already CPU-bound local inference) and recommended against, not implemented; two minor operational loose ends recorded (a stale `.service.bak` unit file, no git checkout on the deploy box) |
-| [v9](v9/README.md) | **candidates A+B implemented and live; C still blocked, F investigated and declined — see v10** | Backend AI-pipeline latency brainstorm: a stage-by-stage read of the real ingest/consult call sequence, five candidate levers evaluated, and one recommended combined package (Anthropic prompt caching, ingest-stage parallelization, formalizing the already-live local embedder as the deliberate default) — free, no new paid dependency, no API-contract change. A (prompt caching) and B (parallel ingest Reader) are implemented and deployed; C needs a live quality check still blocked on Nebius billing (see v10); the ≥30% target itself has not yet been claimed met — the acceptance bar (a live-timed before/after number) hasn't been run |
-| [v8](v8/README.md) | **implemented, live-verified in production** | Full UX/UI redesign, one single spec per explicit instruction: a new label-visible/grouped rail + persistent top bar layout system across all three portals, the Graph view rebuilt on `<canvas>` and re-added to the admin Library, an optional admin↔practitioner account link with a portal switcher, a landing-page rebuild (canvas particle-field hero animation, a new "practitioners taking new clients" highlight section), a real practitioner profile-builder form, new public pages (`/pricing`, `/faq`, `/contact`, `/privacy`, `/terms`, `/cookies`) plus a persistent clinical disclaimer, and admin/client dashboard redesigns surfacing next-actions ahead of passive stats |
-| [v7](v7/README.md) | **in progress — Phase 0 implemented** | Full UI/UX redesign across all four surfaces (public site + admin/practitioner/client portals): a refined design-system foundation (type scale, motion tokens, new `Card`/`EmptyState`/`Skeleton`/`CommandPalette` components), per-surface redesign direction, and the three cross-cutting interactivity priorities the user named (micro-animations, onboarding tours, a command palette) — keeps the current brand/palette, modernizes execution only. 8-phase implementation plan, each phase its own reviewable PR; nothing built yet per explicit instruction |
-| [v6.20](v6.20/README.md) | **implemented, live-verified in production** | Sort documents by name or date ingested (not "date uploaded" — checked the data model, no second timestamp exists to sort by), ascending/descending, everywhere a document list renders (Icons/List/Table/Tree). Fixed a real pre-existing bug found live: the Library tab's "N concepts" stat always read a field name (`concepts`) `store.graph_stats()` never returns (its real key is `entities`) — silently 0 since the line was first written |
-| [v6.19](v6.19/README.md) | **implemented, live-verified in production** | Fixed a real OOM crash loop (502 Bad Gateway on ingest retry) — root cause was `LocalEmbedderClient.embed()` running an entire large book's passage list through one unbatched CPU forward pass (now batched at 32); rewrote `Menu.svelte` off the native `popover` attribute onto explicit `$state` after a live report it didn't open on click, since it now gates core per-document admin actions across every Library view |
-| [v6.18](v6.18/README.md) | **implemented** | Graph view fixes: invisible edges (a contrast bug — `var(--line-2)` 1px on white was essentially unrenderable, not a missing-data issue), oversized nodes, no visible scroll/zoom affordance (added explicit +/-/reset controls + a scrollable, height-capped container), and real browser performance cost from unconditionally rendering stroke-outlined text labels at the concept layer's node count (now conditional on zoom/hover past a 60-node threshold; concept layer's default node limit also lowered 150→80) |
-| [v6.17](v6.17/README.md) | **implemented** | Closes v6.16's largest deferred gap: Table view's row actions now have full parity with Icons/List (the same "⋮" Menu — private/public, Edit access, Assign uploader, Remove), a private-doc lock badge, and staged/in-progress items now render as rows there too (progress bar, Retry/Discard) instead of being invisible outside Icons/List |
-| [v6.16](v6.16/README.md) | **implemented (partial)** | Two parallel PM+QA subagent audits over everything shipped v6.11-v6.15, reconciled — fixed: a double-ingest race (no guard against two jobs for the same staged item, silently reported a success as a failure), the Graph view's own centering fix from v6.15 being itself buggy (`fitted` forced true before real convergence), a blank search dead-end, folder-move path corruption, a missing data refresh, audit-log entries for nonexistent documents, dead "Kind" filter chips next to the real `doc_type` control, missing graph stats on the Graph tab, and undifferentiated (all-gray) concept-graph nodes. Largest deferred gap: Table view lacks action parity with Icons/List |
-| [v6.15](v6.15/README.md) | **implemented** | "Retry all" for errored queue items; Graph view auto-centers/fits its viewport (`fitToView()`, fixed a real root cause — `forceCenter` only pulls center-of-mass, never guaranteed the graph actually fit); fixed a real nav bug (admin rail's Library item showed "active" on every admin page, a plain prefix-match bug in the shared `AppRail.svelte`); doc-card author/uploader now visually distinct, tags/forms tightened |
-| [v6.14](v6.14/README.md) | **implemented** | Doc-card icon row consolidated into a "⋮" dropdown menu (new `Menu.svelte`, built on the native `popover` attribute); admins can claim or assign a document's uploader manually (`PATCH /api/sources/{id}/uploaded-by`) for documents ingested before `v6.11` — checked the audit log first and found it has no real per-user attribution for ingest events to backfill from (every event's actor is the literal string "admin") |
-| [v6.13](v6.13/README.md) | **implemented** | New "Graph view" tab on the admin Library page: a document/folder node-link graph (built client-side from data the Tree view tab already has) and a concept graph (typed Entity->Entity relationships, bounded to the top 150 by relationship degree, `GET /api/graph/concepts`), switchable layers, hand-rolled on d3-force/d3-drag/d3-zoom |
-| [v6.12](v6.12/README.md) | **implemented** | Removed the "Staged for review" tab and manual "Ingest" click — every upload now auto-queues for ingestion immediately, shown as a progress-bar card right in the Library grid (root level) instead of a separate list. New `GET /api/ingestion-jobs/stats` status bar (queued/processing counts, chars still waiting, ETA from the last 10 completed jobs' real durations). Fixed a real bug along the way: a `'queued'` job was invisible to a page reload until a worker actually picked it up |
-| [v6.11](v6.11/README.md) | **implemented** | Document content-type classification (`Document.doc_type`, Reader-suggested at ingest, admin-editable) and `Document.uploaded_by` provenance tracking, both genuine gaps confirmed by reading the code rather than assumed; three Library view modes (icons/list/table), author display, and search extended to match folder/tags |
-| [v6.10](v6.10/README.md) | **implemented** | Any Pro practitioner (not just one with the admin-granted `can_upload_library`) can upload documents that become part of their own consults immediately, private to them alone — reuses `v6.9/01`'s privacy/access-grant mechanism exactly, automated at ingest time instead of set by an admin afterward; adds `Document.owner_practitioner_id` as the provenance tag that was missing |
-| [v6.9](v6.9/README.md) | **implemented** | Admins can mark a document, or a whole folder (bulk-select) at once, as private — invisible to every practitioner's RAG results (seed search, every traversal hop, and the general-lookup fast path) except the specific practitioners explicitly granted access, via a new core-store `document_access` table |
-| [v6.8](v6.8/README.md) | **implemented** | Admin-curated folders/subfolders over the knowledge library (`Document.folder_path`, a plain string prefix), with the Reader suggesting a location/name (admin's placement is always final). Citations on a generated answer open the library in a new tab at the exact document and passage/page, via new routed document-detail pages |
-| [v6.7](v6.7/README.md) | **implemented, live-verified in production** | SEO/GEO for the public pages (meta/OG/JSON-LD, sitemap.xml, robots.txt naming AI crawlers, llms.txt — plus a same-day bug where the new static files served as the SPA shell instead of their real content); practitioner-owned questionnaires (per-owner active-questionnaire scoping, explicit activate/deactivate, practitioners can view but not edit the site default — with a Pro-only auth gate tightened in review); a portal UX batch (nav notification badges, practitioner/client portals dropping their width cap, a library-source viewer for practitioners, more useful dashboard tiles on all three portals, icons extended beyond admin) |
-| [v6.6](v6.6/README.md) | **implemented, live-verified in production** | Two "act as a real user" audits run against the live app: a client-portal audit (wearables page implying real vendor data when it's fixture — fixed with an honest "Coming soon" state; questionnaire ignoring its own typed schema — fixed) and a superadmin-portal audit (an audit trail that was written but never readable — fixed; admin- and client-account management existing on the backend with zero UI — both fixed; a real auth-enforcement gap found while wiring up client suspension — a suspended client could still log in or keep an existing session — fixed). A separate public-page dead-gutter fix (navbar/practitioner-directory) was shipped, then reverted same day at user request |
-| [v6.5](v6.5/README.md) | **implemented, live-verified in production** | Lab intake (practitioners and clients can both record labs/conditions/medications/notes, privacy-scoped so a client never sees a practitioner's private entries); model routing spread across three deployments (a dedicated Qwen3-32B endpoint for Reader/Graph-builder/Checker-LLM, Kimi-K3 routed to Nebius's EU-west2 for Reasoner/Answer Engine, a dedicated Qwen3-Embedding-8B endpoint) with two real compatibility bugs fixed (a second thinking-disable mechanism, a much lower max_tokens ceiling); three consult-page bugs found and fixed live, including a real regression — the sidebar going entirely unclickable on first arrival, caused by an uncaught error inside a `$effect` breaking the rest of the component's reactivity |
-| [v6.4](v6.4/README.md) | **implemented, live-verified in production** | Consult page rebuilt as a GPT/Claude-style chat interface (persistent sidebar with searchable clients, calendar-badge conversation history, a patient info widget; a bottom-pinned composer; markdown rendering; a closed-by-default sources accordion) — plus a real hallucination fix found while using it: the Reasoner answered a question from topic-adjacent context that didn't actually cover it. Fixed in the Reasoner's system prompt, verified live; also fixed two citation-parsing bugs (an inflated `sources` list, and grouped citation brackets like `[K1, K3]` being silently missed by both the server- and client-side matchers) |
-| [v6.3](v6.3/README.md) | **implemented, live-verified in production** | Checker alternatives, triggered by `run_check` defaulting to `false` in production (2026-09-14) because HHEM-2.1-Open still costs 28-77s/call even after the OOM fix. Evaluated four candidates; the recommended first prototype (MiniCheck-RoBERTa-Large) came back **worse** (185.21s/call) — pointed at CPU-only inference on this VPS as the real bottleneck, not model choice. The fourth candidate, a small-LLM-as-judge (`app/reasoning/llm_checker.py`, offloads scoring to Nebius), was prototyped and shipped same-day: 1.2-6.5s/call verified live, `run_check` back to `true` by default. The local HHEM path is untouched and still selectable |
-| [v6.2](v6.2/README.md) | **investigated, not implemented** | Retrieval latency follow-up to v6.1, same day: after the TRAVERSAL_MAX_CANDIDATES_PER_HOP fix (20→5) cut a real call from 94.64s to 9.93s, tested five further levers live against production. Four don't hold up (skipping the search-query LLM call trades accuracy for unreliable savings; TRAVERSAL_SEED_TOP_K/MAX_DEPTH have no consistent direction now; the accumulated-context window is noise). Found one real unfixed cost (fetch_hop_neighbors, ~1.3s/hop) and one promising-but-unverified lever (google/gemma-3-27b-it as a faster ANSWER_ENGINE candidate) |
-| [v6.1](v6.1/README.md) | **partially implemented** | Ingestion latency audit, prompted by the same-day RETRIEVAL_MODEL/REASONER_MODEL reasoning-token bugs. Ingestion has no reasoning-token problem (Reader/Graph-builder both confirmed non-reasoning). The sequential O(chunks) Graph-builder loop (~26s/10 passages) is now parallelized (~2-3x faster, implemented same day); Embedder's latency turned out highly variable on re-test (1.65-8.59s across runs, not a stable ~9.5s), no app-side fix found. Streaming ingest progress remains undone |
-| [v6](v6/README.md) | **implemented, live-verified in production** | Migrated app/core_store.py + app/vault.py from per-file SQLite to a single Postgres database, using a Postgres schema per practitioner to preserve the isolation the separate-file design had on purpose. Run against a real local Postgres instance end-to-end at the time (including migrating this repo's real existing vault data), and against the real production database since (schema-per-practitioner isolation confirmed live, 2026-09-11) |
-| [v5](v5/README.md) | **implemented, live-verified in production** | Retirement of app/knowledge.py + app/llm.py: retrieval becomes iterative graph traversal with per-hop LLM-judged relevance pruning (GraphTraversalRetriever), seeded by patient-conditioned vector+full-text search over a new Document/Chunk/Entity Neo4j schema. Patient context now sourced from the existing SQLite vault (no MySQL in this repo); grading and the anti-hallucination Checker carried forward as explicit decisions. Real multi-hop traversals (seed search → graph expansion → grounded answer) confirmed live against production data and a real practitioner account, 2026-09-11 |
-| [v4.2](v4.2/README.md) | **implemented, live-verified in production** | Swapped the LLM provider from Anthropic to Nebius's OpenAI-compatible token factory, splitting the 4-role pipeline into 6 (Reader, graph-builder, embedder, retrieval-planner, reasoner, checker); the practitioner-owned-key model was retired for one shared server-side key, and the Checker became a direct anti-hallucination classifier call instead of a chat completion. Real Nebius/Neo4j/HHEM calls confirmed live in production, 2026-09-11 — including finding and fixing two real model-selection bugs (`v4.2/01`'s catalog-id names were never verified against the real Nebius catalog; the first working retrieval model choice ignored strict JSON-schema output entirely) that this spot-check exists specifically to catch |
-| [v4.1](v4.1/README.md) | **implemented, partially** | A role-by-role redesign pass on top of deployed v4: splits the landing page from the practitioner directory, a per-role visual/structural separation system for client/practitioner/admin, and a severity-ranked list of gaps and bugs found while auditing all four portals. 01/02 (the split + visual separation) are built; of 03's 28 findings, all 3 Critical and 5/7 High are fixed, 2 High + 11/12 Medium + 5/6 Low remain open (re-audited 2026-09-11 — see [03](v4.1/03-known-issues-and-gaps.md) for per-finding status). 04 (product rename) is still spec-only by design |
-| [v4](v4/README.md) | **deployed — actually current** | A SvelteKit frontend rewrite, plus post-launch work: a PM/QA/Clinician review (42/44 fixed), CI/CD, chunked uploads, a staged-source review queue |
-| [v3](v3/README.md) | superseded in practice, not yet formally cut | v2 plus bounded AI-answer revision, a reachable Summariser, and Material Design 3 |
-| [v2](v2/README.md) | superseded | Full product: public website, admin portal, practitioner portal, client portal |
-| [v1](v1/README.md) | superseded | Phase 1 PoC: single-passphrase access, one practitioner portal, RAG over a graded library |
+## The rule: every real change updates both of these
 
-**This table is honest about a real gap, not just stale**: `v4` has been
-deployed to production since commit `5e0c14f` (2026-09-02), but the formal
-cut this doc's own convention below describes — copying forward every
-unchanged `v3/` doc, freezing `v3/` — has never been done. Until it is,
-[`v4/README.md`](v4/README.md) is the accurate index of what's real;
-`v3/`'s docs are still individually correct wherever `v4/` doesn't
-explicitly supersede them, per `v4/README.md`'s own "Everything else"
-section.
+1. **Edit the relevant domain file in place** so it describes the new
+   current behavior. Rewrite or delete whatever it said before — don't
+   leave the old description standing next to the new one, and don't
+   create a new copy or a new versioned folder. There is exactly one
+   current description of any given domain, always.
+2. **Add a dated entry to [`CHANGELOG.md`](CHANGELOG.md)** saying what
+   changed, why, and which domain file(s) were touched. This is where
+   "found live," "fixed because," before/after reasoning, and anything
+   else narrative belongs — never in the domain file itself.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for what changed between versions and why.
+If you change behavior and only do one of these, the job isn't finished.
+A domain file that's gone stale is worse than no domain file — it actively
+misleads the next person who reads it.
 
-## Working convention
+## When to create a new domain file vs. edit an existing one
 
-- Never edit a spec inside a released `vN/` folder. If reality has moved on
-  from what's written, that's a signal to cut the next version, not to patch
-  the old one.
-- A new version is cut when there's a change worth auditing: new scope, a
-  reversed decision, a data-model change — not for typo fixes within an
-  in-progress version.
-- Bump the folder (`v3/`, ...), copy forward the docs that didn't change,
-  rewrite the ones that did, and add an entry to `CHANGELOG.md` explaining the
-  why.
-- This `README.md` always points at the current version.
+- A genuinely new, structurally separate part of the system — its own data
+  model, its own route/page, its own distinct concern — gets its own file.
+- Everything else (a change, an addition, a fix, a new feature within an
+  existing domain) edits that domain's existing file. Resist spinning up a
+  new file per feature or per work session — that's exactly how the old
+  per-version sprawl (16 version folders, 100+ numbered docs) happened,
+  and why this reorg exists.
+
+## Keep domain files honest
+
+- Ground truth is the code, not the doc. If a domain file and the actual
+  implementation disagree, the doc is wrong — fix it in the same change
+  that touches the code, not as a separate later cleanup.
+- No "we used to do X, now we do Y" narrative inside a domain file — that
+  belongs in the changelog. A domain file should read as if it were
+  written fresh today, because as far as its own content goes, it was.
+- Reference real file paths, function/table names, and data shapes so
+  this stays a usable map, not prose generic enough to describe any app.
+- Keep it concise and genuinely useful, not exhaustive — cover the real
+  architecture, data model, and non-obvious design decisions; skip
+  anything a reader could get faster by just opening the file.
+
+## What doesn't belong here
+
+Research notes, UX audits, user-journey findings, and reference manuals
+for end users go in [`docs/`](../docs/) instead. `specs/` is strictly "how
+the system is built and why" — not "findings about it" or "how to use
+it."
+
+---
+
+## Domain index
+
+- [architecture.md](architecture.md) — overall system shape: the three portals, Postgres/Neo4j/pgvector and why all three exist, LLM provider/model-role routing.
+- [auth-and-accounts.md](auth-and-accounts.md) — the three roles (admin/practitioner/client) and how each does or doesn't authenticate, sessions, Basic/Pro plans and billing, practitioner approval workflow, self-service profile toggles.
+- [admin-portal.md](admin-portal.md) — the Library Studio, user/practitioner/client management, Settings, audit log.
+- [ingestion.md](ingestion.md) — how a document gets into the system: the three upload paths, chunking/embedding/KG extraction, domain-mindful classification, staged review queue, grading policy, privacy.
+- [knowledge-library.md](knowledge-library.md) — the admin Library Studio's organization model (folders/tags/categories, graph view) and the practitioner-facing per-source weighting/scoping side.
+- [retrieval-and-consult.md](retrieval-and-consult.md) — the core of the app: deep research vs. general lookup, the Reasoner/Checker anti-fabrication pipeline, Turbo mode, shadow-mode agentic retrieval, Ask the Library, citation rendering.
+- [client-record.md](client-record.md) — `record_entries`, AI document understanding, living clinical state/lab trends, the unified Record tab, the Consult Draft Editor and session documents.
+- [intake.md](intake.md) — questionnaires, intake links, the no-login `/intake/[token]` page, the two-stage submit flow.
+- [practitioner-portal-ui.md](practitioner-portal-ui.md) — the practitioner UI shell: Rail, Command Palette, Tour, the `.portal` token system, dashboard, Profile.
+- [public-site.md](public-site.md) — the marketing site, practitioner directory, signup, SEO/GEO.
+
+See [`CHANGELOG.md`](CHANGELOG.md) for the full history, including this
+reorg's own 2026-11-30 entry (v1 through v16's content merged into the
+files above; see that entry for anything a domain file might not have
+fully captured).

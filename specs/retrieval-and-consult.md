@@ -1,0 +1,427 @@
+# Retrieval and Consult
+
+The core product loop: a practitioner asks a question about a client (or,
+in "Ask the Library," about nothing in particular), the system retrieves
+grounding evidence from the shared knowledge library, an LLM writes an
+answer citing that evidence, and a second LLM checks every sentence of
+the answer against the evidence before it ships. This document covers
+that pipeline end to end as it exists in the code today.
+
+## The consult entry point: `POST /api/me/consult`
+
+`app/main.py`'s `me_consult` (around line 3345) streams the whole
+pipeline as Server-Sent Events (`text/event-stream`): an `agent_start`/
+`agent_done` pair per AI-team call (with that call's real token usage and
+wall-clock duration), `answer_delta` events as the Reasoner's text
+streams in, and one final `result` event carrying everything the
+frontend needs to render — or an `error` event in place of `result` if
+something fails mid-stream.
+
+Before any AI call runs:
+- The question must be non-empty (400 otherwise — billing/safety reasons
+  not to run the pipeline on blank input).
+- The client must exist in this practitioner's vault (404 otherwise).
+- `retrieval_mode == "turbo"` is server-side gated on
+  `practitioners.turbo_mode_enabled`, checked fresh from `core_store`
+  every request (not cached on the session), so toggling it off takes
+  effect on the practitioner's very next question.
+
+### Patient context assembly
+
+`app/patient/context.py`'s `get_patient_context(practitioner_id,
+client_id)` builds a `PatientContext` dataclass from the client's vault
+data: `record_entries` split by kind into `conditions`, `medications`,
+`protocols`, `recent_labs` (last 10), and a `legacy_notes` bucket for
+entries recorded before "condition"/"medication" existed as kinds
+(these can't be reclassified after the fact — the module says so
+explicitly). It also pulls the latest questionnaire response (a flat
+question→answer blob, not structured fields) and the list of uploaded
+document filenames that finished extraction.
+
+`PatientContext.as_query_text()` renders all of this as a compact text
+block used everywhere downstream — seed-query formation, per-hop
+relevance judgment, and final reasoning all condition on this, not just
+the raw question. Every field is stated explicitly even when empty
+("none recorded") rather than omitted, specifically so the Reasoner can
+distinguish "checked, nothing there" from "wasn't looked at."
+
+A separate function, `load_relevant_documents(patient, practitioner_id,
+query_text)`, mutates `patient.uploaded_documents` in place with the
+client's uploaded-document chunks most relevant to the *current*
+question (embedding + `vault.search_client_documents`, top 8 chunks).
+This is split out from `get_patient_context` because it costs a real
+embedding call and needs to know the question; `get_patient_context`
+alone stays cheap and question-agnostic. It no-ops (leaves
+`uploaded_documents` empty) if the client has no extracted documents or
+the embed call fails — callers already render "none on file" correctly
+from `uploaded_document_names` in that case.
+
+`app/clinical_patterns.py`'s `relevant_patterns_text(question)` is also
+called here, best-effort (wrapped in try/except, empty string on
+failure) — see "Clinical patterns" below.
+
+### Session handling and multi-turn continuity
+
+If no `session_id` is given, a new consult session is created
+(`vault.create_session`), seeded with an AI-generated opening briefing
+(`reasoner.generate_consult_intake_summary`, built from the client's
+full history). Starting a session also kicks off
+`_auto_draft_session_documents` as a background task — the same
+auto-draft the explicit "Start session" button triggers (see
+`specs/client-record.md`). Any prior session that has turns but was
+never summarized gets backfilled first (best-effort, per-session, so one
+failure doesn't block the new session).
+
+There is no first-class `history` parameter threaded through the
+retrieval/reasoning functions yet — multi-turn continuity is a pragmatic
+stopgap: the last 6 turns of `vault.session_history` plus the session's
+`initial_summary` get folded as a text prefix onto `question` before it
+ever reaches retrieval. This is called out in the code as worth
+threading properly later, not done here.
+
+### The two retrieval modes
+
+`body.retrieval_mode` selects one of three paths (turbo is covered
+separately below):
+
+**`deep_research` (the default)** — two-stage graph traversal:
+
+1. **Stage 1 — `two_stage_discover()`** (`app/retrieval/traversal.py`):
+   a deliberately wide, per-document-capped seed
+   (`seed_search.seed()` with `top_k=cfg.traversal_seed_top_k_broad`,
+   `max_chunks_per_document=cfg.seed_max_chunks_per_document`), then one
+   *unjudged* structural 1-hop fetch from that frontier
+   (`store.fetch_hop_neighbors`, no LLM call), then one batched relevance
+   judgment over that 1-hop pool, then another per-document cap. This
+   stage exists specifically to fix low cross-document recall: the old
+   single-stage design seeded narrowly and judged every hop immediately,
+   which compounded into narrowing onto 1-2 documents well before
+   traversal was done. Reported to the frontend under the agent name
+   `discover`, not `seed_search`, because it's materially richer than a
+   plain seed.
+
+2. **Stage 2 — `GraphTraversalRetriever.retrieve_streaming()`**: the
+   original hop-by-hop traversal, unchanged, just starting from stage
+   1's diverse frontier and budgeted for fewer additional hops
+   (`cfg.traversal_stage2_max_depth`). Each hop: fetch unvisited
+   neighbors of the current frontier (one Cypher call), batch them into
+   one LLM relevance judgment against the original question + patient
+   context + everything accumulated so far (not just the immediate
+   parent — a candidate can be relevant because of something found three
+   hops back), keep the relevant ones as the next hop's frontier. Stops
+   when the frontier goes empty (`frontier_empty`, the primary/intended
+   stop) or neighbors run out (`no_new_candidates`); `max_depth`
+   (default 5, `cfg.traversal_max_depth`) is a circuit breaker, not the
+   primary stopping logic. `retrieve_streaming()` yields a `HopProgress`
+   after every hop so the SSE stream can report "hop 3 of 5, judged 18
+   candidates" instead of sitting silent for the 80-100s+ a broad
+   question can legitimately take.
+
+   Grade and a practitioner's own per-document weight
+   (`vault.get_source_weights`) never *exclude* a candidate from seeding
+   or traversal — they're a trust signal the Reasoner weighs when sources
+   conflict, applied only as a final sort order on the accumulated
+   context (`GraphTraversalRetriever.retrieve_streaming`'s `_trust()`).
+   Folder/topic scoping (`store.in_scope`) and private-document access
+   (`accessible_private_ids`) *are* hard filters, applied at every hop,
+   not just the seed — re-checked each hop so a scoped-out or
+   inaccessible document can't re-enter two hops deep.
+
+   After stage 2 finishes, `_cap_chunks_per_document` in `main.py` caps
+   how many chunks from any single document reach the Reasoner
+   (`cfg.traversal_max_chunks_per_document_final`), applied over the
+   already-trust-sorted list so it keeps each document's highest-trust
+   chunks.
+
+**`general_lookup`** (`app/retrieval/general_lookup.py`'s `lookup()`) —
+one fast pgvector call, no graph traversal, no Neo4j round-trip. As of a
+recent fix, it also calls `seed_search.form_search_query()` first before
+embedding — previously it embedded the raw question directly, which for
+a short/vague question ("data for athletes") returned completely
+unrelated chunks because a 3-4 word query has too little to lock onto in
+embedding space. It now pays the same one cheap `Role.ANSWER_ENGINE`
+call deep_research's seed stage already pays, then embeds
+`f"{patient.as_query_text()}\n\nQuestion: {search_query}"` and does a
+single `pgvector_store.search()`. It returns a `TraversalResult` shaped
+identically to the deep_research path (`depth_reached=0,
+stopped_reason="general_lookup"`, empty `path_log`) so every downstream
+consumer (Reasoner, Checker, the SSE result builder) handles it with no
+special-casing.
+
+### The Reasoner
+
+`app/reasoning/reasoner.py`'s `REASONER_SYSTEM` is the prompt behind
+every consult answer (`answer()` / `answer_streaming()`, on
+`Role.REASONER`, streamed via `answer_streaming` in the live consult
+path). Key points as the prompt currently reads:
+
+- Speaks in first person as a colleague ("what you 'know'"), never
+  describes itself as searching or querying a database.
+- Must cite the chunk/entity behind every clinical point inline as
+  `[1]`, `[2]`.
+- **The anti-fabrication rule has been loosened to explicitly allow
+  reasonable clinical inference**, matching the Checker's own standard
+  (`llm_checker.CHECK_SYSTEM`) word for word in intent. The current text:
+  a passage that's merely topic-adjacent still doesn't cover the
+  question, but "you may draw a reasonable clinical inference from facts
+  the context actually states — ordinary clinical reasoning connecting a
+  stated fact to a conclusion (e.g. a passage gives a lab value and its
+  reference range; noting what that combination indicates is reasoning
+  from the context, not inventing one)." What's still forbidden: stating
+  a new fact/value/finding no passage gives, combined or otherwise, or
+  borrowing a premise from outside medical knowledge the context itself
+  never supplies. The prompt states explicitly that this is "the line
+  the Checker that re-verifies this answer afterward draws too" — i.e.
+  this version was deliberately written to stop being *stricter* than the
+  Checker, which it previously was (see `specs/v16/01` for the prior
+  asymmetry this closed).
+- If nothing in the context supports an answer, the entire response must
+  be one short sentence saying so — no padding, no explaining what the
+  context does cover instead.
+- Multi-passage synthesis is explicitly allowed when passages "read
+  together ... establish the answer or support a reasonable inference."
+- Grade/trust: every source is eligible regardless of score; a lower-
+  trust source isn't excluded, but a genuine disagreement between two
+  sources should be resolved in favor of the higher-trust one, stated as
+  such.
+- No placeholder brackets standing in for real values; terse, no
+  preamble/wrap-up; structured as a direct clinical answer followed by
+  optional `## Confirm with client` / `## Next steps` sections (omitted
+  entirely if empty, not left as headers with nothing under them).
+
+### The Checker
+
+`app/reasoning/llm_checker.py`'s `check()` is an LLM-as-judge
+alternative to a (still-present but unused by default) local HHEM
+classifier — switched because HHEM cost 28-105s/call on this VPS's CPU
+versus 1-4s for one batched `Role.CHECKER` call. It splits the answer
+into sentences (`_sentences()`, splitting on newlines first so a bulleted
+list's items aren't merged into one run-on unit before punctuation
+splitting — a real bug this fixed), then makes one batched `chat_json`
+call judging every sentence against every piece of evidence (every
+accumulated chunk/entity, truncated to 3000 chars each, plus the full
+patient context text truncated to 20,000 chars) at once.
+
+`CHECK_SYSTEM` grounds a sentence if a single passage states it, if
+combining facts across several passages establishes it, or if it's "a
+reasonable clinical inference drawn directly from facts the evidence
+actually states" — the same standard `REASONER_SYSTEM` now mirrors. It
+fails a sentence closed (treats it as unsupported) if the model drops it
+from the response, cites an out-of-range evidence index, or gives an
+empty evidence list.
+
+In the normal (non-turbo) flow (`main.py`'s `me_consult` stream): if the
+verdict is `"weak"` (any unsupported sentences), there is **one bounded
+retry** — `reasoner.answer()` is called again with the unsupported
+sentences listed, instructed to either tie each to real context or drop
+it, then `llm_checker.check()` runs again on the revision. If the retry
+produces a `"pass"` or strictly fewer unsupported sentences, the revised
+text/verdict replace the original. Whatever is still unsupported after
+that (one retry max, never more) is **stripped** from the final answer
+text via `_strip_unsupported()` — a plain substring removal of the exact
+flagged sentences, followed by whitespace/blank-line cleanup. The
+unsupported claim never ships in the answer alongside a warning; it's
+cut.
+
+### Turbo mode
+
+`app/reasoning/turbo.py` is an opt-in (`practitioners.turbo_mode_enabled`,
+toggled on the Profile page, enforced server-side as described above)
+that **inverts the whole order**. Every other mode retrieves first, then
+grounds the answer in what was retrieved. Turbo mode:
+
+1. `turbo.list_accessible_titles()` — document **titles only**, no
+   content, no embeddings, filtered by the same private-document-access
+   and folder/topic scoping every other path uses, deliberately **not**
+   grade-filtered (grade is a trust signal everywhere else, never a gate;
+   a bare title has no content to gate in the first place — this was a
+   bug found live and fixed, since this function used to call
+   `store.catalogue(min_grade)` which actually excludes by grade, unlike
+   every other retrieval path).
+2. `turbo.draft_answer_streaming()` — `Role.REASONER`, `TURBO_DRAFT_SYSTEM`,
+   given only those titles as light context ("you have NOT read these
+   documents"). The draft is explicitly forbidden from using `[1]`/`[2]`
+   citation markers at all, since nothing has been retrieved yet — any
+   such marker "would be fabricated by construction." This is ordinary,
+   unconstrained LLM inference from general clinical knowledge.
+3. **Then** a real verification search runs: `general_lookup.lookup()`
+   using the draft text itself as the query (general_lookup is the right
+   tool here — one fast pgvector call, no query-forming round-trip
+   needed since there's already text to search with).
+4. If that search found anything, `llm_checker.check()` is called —
+   **completely unmodified**, the exact same function every other mode
+   uses — by constructing a `reasoner.ReasonedAnswer(text=draft_text,
+   usage=draft_usage, citations=traversal.accumulated)` from the draft
+   plus the fresh verification evidence. The Checker has no idea it's
+   checking a turbo draft instead of a normally-generated answer; it just
+   sees a `ReasonedAnswer` and citations, same as always.
+5. **Critically, `_strip_unsupported` is never called on a turbo
+   answer.** Confirmed with the user and stated explicitly in the code:
+   turbo's whole point is a fast answer that may go beyond the library,
+   and verification exists to *disclose* what is/isn't confirmed, not to
+   cut the answer down to only what matches. `verdict["unsupported"]`
+   ships as-is in the `result` event's `"check"` field for the frontend
+   to render as a disclosure list, while the answer text itself stays
+   whole. If the verification search found nothing at all, a synthetic
+   `"weak"` verdict with an explanatory note is attached instead of
+   running the Checker on empty evidence.
+
+### Shadow-mode agentic retrieval (not live)
+
+`app/retrieval/agentic.py` plus `app/reasoning/citation_gate.py` are an
+evaluated alternative architecture — **not wired into
+`/api/me/consult`'s default path**, and the module docstring says so
+explicitly. Instead of the fixed query-rewrite → seed → judged-hop
+pipeline above, the model gets real tools (`search`, `get_document`,
+`find_similar`, `submit_answer`) and decides turn by turn whether it has
+enough evidence, via `get_client(Role.ANSWER_ENGINE).chat_agentic(...)`
+(a two-tier design: the search/decide loop runs on the cheap
+`ANSWER_ENGINE` tier, only the final answer write pays for `Role.REASONER`
+— found live that running every turn on the expensive tier made the loop
+slower than the pipeline it was meant to replace).
+
+`citation_gate.check_grounding()` is the mandatory verification specific
+to this architecture: because the agent's own `submit_answer` already
+declares exactly which chunk backs which claim (`{"chunk_id",
+"supports"}`), the gate just judges whether each cited chunk actually,
+specifically supports its claimed sentence — a different and cheaper
+check than `llm_checker.check()`'s sentence-splitting approach, since the
+evidence set here is exactly the cited chunks, nothing else. A citation
+whose `chunk_id` was never actually seen in the trace fails closed
+without spending a judgment call.
+
+The only live entry point for this path is `scripts/shadow_eval_agentic.py`
+(and `tests/test_agentic_retrieval.py`). The existing two-stage
+graph-traversal pipeline stays the production default "until a real
+shadow-mode eval shows this path matches or beats it" — per the
+module's own docstring. Treat this as evaluated, not production.
+
+## "Ask the Library"
+
+`app/main.py`'s `me_library_chat` (`POST /api/me/library-chat`, with
+`GET /api/me/library-chat` listing history) is a separate, client-less
+surface reachable globally from the Rail (every practitioner page), not
+just from a client's consult view. It deliberately runs the *same*
+retrieval pipeline (`general_lookup.lookup()` or
+`two_stage_discover()`/`GraphTraversalRetriever` depending on
+`retrieval_mode`) against a neutral `PatientContext` —
+`_neutral_patient_context()` returns one with `name="General inquiry (no
+client)"` and everything else empty, so every "none recorded" branch
+already built into the pipeline just does the right thing with no new
+code.
+
+It has its **own answer prompt**, split out deliberately:
+`reasoner.LIBRARY_CHAT_SYSTEM` / `library_answer_streaming()` — **not**
+the consult `REASONER_SYSTEM`. This split happened because reusing the
+consult prompt produced `## Confirm with client` / `## Next steps`
+section headers and client-consultation framing in a flow with no client
+at all. `LIBRARY_CHAT_SYSTEM` answers as a plain research assistant over
+the library: full explanatory prose, natural structure, no artificial
+terseness, no fixed consultation sections — same citation/anti-
+fabrication discipline (cite everything, no filling gaps from general
+knowledge), just without the consult-flavored output shape.
+
+The Checker call here passes `""` as `patient_context_text` (not
+`patient.as_query_text()`) — passing the neutral patient's "Client:
+General inquiry... none recorded..." boilerplate used to be fed to the
+Checker as if it were real evidence, for a flow with no client at all;
+that's fixed.
+
+History **is persisted** (`core_store.library_chat_turns`,
+`add_library_chat_turn`/`list_library_chat_turns`), keyed to the
+practitioner only, never a client — an explicit product decision
+overriding an initial "ephemeral" recommendation. The last 6 turns are
+folded into the question text the same multi-turn-continuity way consult
+does.
+
+Frontend: `web/src/lib/stores/askLibrary.svelte.ts` is a single
+module-level store (not per-component state), deliberately shared so the
+dashboard's compact preview card and the global Rail button drive the
+*same* conversation rather than two independent ones.
+`AskLibraryModal.svelte` is mounted once at the practitioner layout
+level so it survives navigation; `AskLibraryPanel.svelte` is the compact
+dashboard card. `streamLibraryChat()` (`$lib/libraryChatStream`) consumes
+the same SSE event shape (`agent_start`/`agent_progress`/`agent_done`/
+`answer_delta`/`result`/`error`) the consult stream uses.
+
+## Citation rendering
+
+The Reasoner/library-chat text contains raw `[1]`, `[2]`, or grouped
+`[1, 3]` markers. Two different renderers turn these into something
+clickable, for two different destinations:
+
+- **Live chat** — `web/src/lib/markdown.ts`'s `renderAnswerHtml(text,
+  sourceTitles)`: parses Markdown with `marked`, sanitizes with
+  DOMPurify, then replaces each citation group (`CITE_GROUP` regex,
+  matching one-or-more comma-separated numbers inside brackets, since the
+  Reasoner sometimes groups several citations into one bracket instead of
+  writing one bracket each) with a `<sup><button class="cite"
+  data-cite="N">title…</button></sup>` chip showing the source's own
+  title (truncated to 10 chars), not the bare number. This happens
+  *after* sanitizing specifically so DOMPurify never needs to be told to
+  allow button/data-* attributes on arbitrary LLM-generated markdown.
+  Clicking the chip (handled by the surrounding Svelte component, keyed
+  on `data-cite`) looks up the matching entry in the turn's `sources`
+  array (built server-side in `main.py` from `traversal.accumulated`,
+  filtered to only the labels the answer actually cited — not everything
+  retrieved) and opens it.
+- **Saved documents** (Consult Draft Editor) —
+  `resolveCitationsForDocument(text, sources)`: a different renderer for
+  a different medium. A saved document is persisted as plain HTML
+  (`session_documents.content`), not re-rendered from Markdown + a live
+  sources array on every view, so citations are *baked in* at save time
+  as `<sup class="cite" data-locator="..." data-doc-id="...">N</sup>` —
+  a bare numbered superscript in reading order (first appearance = 1),
+  with a `<div class="references"><ol>...` list of full titles appended
+  at the end — the citation-heavy style a finalized clinical
+  document/PDF wants, versus the chat thread's inline title chips. See
+  `specs/client-record.md` for where this is actually used.
+
+`main.py`'s `result` event (and the library-chat equivalent) also
+reports `"searched"` — every document the pipeline retrieved and kept,
+deduped by document, regardless of whether the final answer cited it —
+answering "what did it even look at," a distinct question from
+"sources," which only lists what's actually cited.
+
+## Clinical patterns (`app/clinical_patterns.py`)
+
+A pooled, de-identified library of clinical findings-to-recommendations
+extracted from every practitioner's *finalized* consult documents
+(`extract_and_save_patterns`, called from the document-save path, best-
+effort). Extraction always routes to Claude directly regardless of the
+live provider toggle — this is flagged in the code as one of the few
+places where getting the provider choice wrong has real consequences
+(de-identification correctness), unlike most of the pipeline which
+follows a superadmin's general model preference.
+
+`relevant_patterns_text(question)` is injected into the Reasoner's prompt
+(and the document-drafting prompt) as background context only, in its
+own clearly-labeled block ("Patterns observed across other (unrelated,
+de-identified) consultations... never a substitute for this client's own
+findings"). It is never a fact source about any specific client — the
+Reasoner/Checker prompts don't treat it as citable evidence the way a
+real knowledge-base chunk is.
+
+## Open items / things to double-check in the final assembly pass
+
+- `app/main.py` is ~5000 lines; I read the full `me_consult` and
+  `me_library_chat` bodies plus the ingestion routes near the top, but
+  did not exhaustively read every other route in the file. If another
+  domain file references a `main.py` route I haven't quoted, re-verify
+  against the file directly rather than trusting a paraphrase from
+  memory.
+- `specs/v16/01-retrieval-recall-and-answer-availability.md` documents
+  the Reasoner-vs-Checker asymmetry as "OPEN DECISION" at the time it was
+  written. The current `REASONER_SYSTEM` text I read already contains
+  the loosened inference language and explicitly says it matches the
+  Checker's standard — so this decision has clearly been *resolved* in
+  the direction of loosening the Reasoner, not the Checker. Worth
+  confirming no later spec snapshot describes a different resolution
+  (e.g. tightening the Checker instead) before treating this as settled.
+- I did not find a `scripts/shadow_eval_agentic.py` run log or recent
+  eval results in the repo to confirm agentic retrieval's current
+  standing (still shadow, no decision yet) beyond what the module
+  docstrings themselves say — that's consistent across both files I
+  read, so I'm confident in the "not live" framing, but if a newer spec
+  snapshot claims it graduated to production, the code (no call site in
+  `main.py`) contradicts that.

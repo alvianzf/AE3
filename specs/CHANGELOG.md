@@ -1,11 +1,61 @@
 # Specs changelog
 
+## 2026-11-30 — specs reorganized: v1–v16 version folders → flat domain files
+
+`specs/` was 16 version folders (`v1/` through `v16/`, plus a `v4.1`/`v4.2`/
+`v6.1`–`v6.20` sub-sequence), each a dated snapshot — over 100 numbered docs
+total, describing the system at many different points in its history, several
+long since superseded by later ones. Consolidated into one flat `specs/`
+folder with a file per domain (`architecture.md`, `auth-and-accounts.md`,
+`admin-portal.md`, `ingestion.md`, `knowledge-library.md`,
+`retrieval-and-consult.md`, `client-record.md`, `intake.md`,
+`practitioner-portal-ui.md`, `public-site.md`), each describing the CURRENT
+state of that domain only — written fresh against the actual codebase, not
+transcribed from the old docs (old specs were used as a completeness
+checklist, code was the tiebreaker wherever they disagreed). All 16 version
+folders deleted (full history remains in git). `specs/README.md` rewritten
+to state the new rule going forward: a real change edits the relevant domain
+file in place AND adds a dated entry here — never a new version folder, never
+duplicate content living in two places.
+
+`specs/known-superadmin-gaps.md` and `specs/known-user-gaps.md` moved to a
+new top-level `docs/` folder (entirely superseded/historical at this point —
+every superadmin gap confirmed fixed in current code, and `known-user-gaps.md`
+is entirely about the `(client)` portal, which no longer exists). `docs/` is
+also where `journey-audit-pass-a.md`, `journey-audit-pass-b.md`,
+`user-journey-audit.md`, `ux-implementation-spec.md`, `ux-research-findings.md`,
+`Practitioner-Portal-Manual.pdf`, `FHC-HOMEPAGE-SPEC.md`, and `PLAN.md` (all
+previously loose at the repo root) now live — research notes, audits, and
+reference manuals, as distinct from `specs/`'s "how the system is built."
+
+Found and fixed incidentally while writing `public-site.md`: **public
+practitioner signup (`POST /api/practitioners`) never existed at all** —
+`web/src/routes/(public)/join/+page.svelte` has always POSTed there, and
+`admin_create_practitioner`'s own docstring referred to it as if it did, but
+only `GET`/`QUERY` were ever defined. Confirmed live on production: every
+real signup attempt was returning 405. Fixed, tested, and verified live
+(creates a pending/basic practitioner, as a self-signup should, distinct
+from the admin-create route's immediate approval).
+
+## 2026-11-30 — Reasoner loosened to match the Checker's own inference standard
+
+Resolves the "open decision" flagged the same day in the retrieval-recall
+investigation below: confirmed with the user, `REASONER_SYSTEM`
+(`app/reasoning/reasoner.py`) now explicitly allows "a reasonable clinical
+inference drawn directly from facts the evidence actually states" — the
+same standard `llm_checker.py`'s `CHECK_SYSTEM` already judged answers by.
+Previously the Reasoner refused to answer in cases its own Checker would
+have accepted as grounded. Inventing a fact no passage gives is still
+forbidden; the Checker still re-verifies every answer afterward either
+way — this aligns the two standards, it doesn't remove the safety net.
+See [retrieval-and-consult.md](retrieval-and-consult.md).
+
 ## 2026-11-30 — v16, retrieval recall investigation & Ask the Library prompt fix
 
-See [v16/README.md](v16/README.md). Dedicated investigation into a
+Dedicated investigation into a
 recurring practitioner complaint ("the library has it but Consult says
 no"), confirmed and fixed two real bugs, flagged one open decision:
-- **CLI ingestion never mirrored into pgvector** ([v16/01](v16/01-retrieval-recall-and-answer-availability.md)): `app/ingestion/pipeline.py`'s `ingest()` wrote to Neo4j but never called `pgvector_store.save_chunk_embeddings()`, so any document ingested via the CLI (`app/cli.py`'s `cmd_ingest`) was permanently invisible to General Lookup. Confirmed locally (11/12 dev documents missing); checked against production and found clean (production's library was built entirely through the web-upload path) — fixed regardless, since the bug is real wherever the CLI path is used.
+- **CLI ingestion never mirrored into pgvector** (see [ingestion.md](ingestion.md)): `app/ingestion/pipeline.py`'s `ingest()` wrote to Neo4j but never called `pgvector_store.save_chunk_embeddings()`, so any document ingested via the CLI (`app/cli.py`'s `cmd_ingest`) was permanently invisible to General Lookup. Confirmed locally (11/12 dev documents missing); checked against production and found clean (production's library was built entirely through the web-upload path) — fixed regardless, since the bug is real wherever the CLI path is used.
 - **Orphaned pgvector rows after document deletion**: found live while checking the above against production — 2 documents deleted from the admin library still had full pgvector rows, meaning General Lookup could still surface and cite a document that no longer existed. Cleaned up directly in production after confirming neither document still existed in Neo4j.
 - **Reasoner-vs-Checker refusal asymmetry (open decision, not changed)**: `REASONER_SYSTEM` forbids any clinical inference not directly and specifically stated; `llm_checker.py`'s `CHECK_SYSTEM` explicitly allows "a reasonable clinical inference drawn directly from facts the evidence actually states" when judging that same answer afterward. The generation-time bar is measurably stricter than the system's own verification-time bar — likely the dominant remaining cause of the complaint, flagged for a product decision rather than changed unilaterally.
 - **Turbo mode's title list hard-filtered by grade** (minor, fixed): `list_accessible_titles()` called `store.catalogue(min_grade)`, which excludes rather than just sorts — inconsistent with every other retrieval path. Now calls `store.catalogue(1)`.
