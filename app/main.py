@@ -3498,7 +3498,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                 yield _sse({"event": "agent_start", "agent": "turbo_draft"})
                 t0 = time.monotonic()
                 titles = turbo.list_accessible_titles(
-                    practitioner_id, body.min_grade, accessible_private,
+                    practitioner_id, accessible_private,
                     folder=body.folder, topic=body.topic)
                 draft_usage = {"input_tokens": 0, "output_tokens": 0}
                 for kind, payload in turbo.draft_answer_streaming(

@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..graph import store
+from ..retrieval import pgvector_store
 
 READER_SCHEMA = {
     "type": "object",
@@ -597,7 +598,7 @@ def ingest(*, text: str, filename: str, kind: str, origin: str,
             entities_per_passage[i] = entities
             all_relationships.extend(rels)
 
-    return store.ingest_document(
+    result = store.ingest_document(
         title=card["title"], filename=filename, kind=kind, origin=origin,
         grade=card["suggested_grade"], source_card_summary=card["summary"],
         topics=card["topics"], passages=passages, digest=digest, body=text,
@@ -607,3 +608,27 @@ def ingest(*, text: str, filename: str, kind: str, origin: str,
         entities_per_passage=entities_per_passage, relationships=all_relationships,
         original=original, folder_path=card["suggested_folder"],
     )
+
+    # Mirror into the pgvector store for the "general lookup" fast-RAG
+    # path (app/retrieval/pgvector_store.py) — same as app/main.py's
+    # _run_ingest() does for the web-upload path. Found live, 2026-11-30:
+    # this CLI path (app/cli.py's cmd_ingest, the only caller of this
+    # function) never had this mirror at all, so any document ingested
+    # this way landed in Neo4j (visible to Deep Research) but stayed
+    # permanently invisible to General Lookup, which only ever queries
+    # chunk_embeddings — with no error or indication anything was
+    # missing. Additive, not load-bearing: the Neo4j write above already
+    # succeeded and is the source of truth, so a failure here shouldn't
+    # fail the whole ingest — logged, not raised.
+    try:
+        pgvector_store.save_chunk_embeddings(
+            document_id=result["id"], document_title=result["title"],
+            grade=result["grade"],
+            chunks=[{"id": f"{result['id']}:{i}", **p} for i, p in enumerate(passages)],
+            folder_path=result.get("folder_path", ""), topics=result.get("topics", []),
+        )
+    except Exception:
+        logging.exception("pgvector mirror failed for %s (Neo4j write already succeeded)",
+                          result["id"])
+
+    return result

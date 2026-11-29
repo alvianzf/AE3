@@ -21,7 +21,7 @@ class ListAccessibleTitlesTests(unittest.TestCase):
         ]
         with patch("app.reasoning.turbo.store.catalogue", return_value=cards):
             titles = turbo.list_accessible_titles(
-                "prac1", min_grade=1, accessible_private_ids={"doc-private-granted"})
+                "prac1", accessible_private_ids={"doc-private-granted"})
         self.assertEqual(set(titles), {"Public Guide", "Granted Private Doc"})
 
     def test_filters_by_folder_scope(self):
@@ -31,13 +31,24 @@ class ListAccessibleTitlesTests(unittest.TestCase):
         ]
         with patch("app.reasoning.turbo.store.catalogue", return_value=cards):
             titles = turbo.list_accessible_titles(
-                "prac1", min_grade=1, accessible_private_ids=set(), folder="labs")
+                "prac1", accessible_private_ids=set(), folder="labs")
         self.assertEqual(titles, ["In Scope"])
 
     def test_no_titles_returns_empty_list_not_an_error(self):
         with patch("app.reasoning.turbo.store.catalogue", return_value=[]):
-            titles = turbo.list_accessible_titles("prac1", min_grade=1, accessible_private_ids=set())
+            titles = turbo.list_accessible_titles("prac1", accessible_private_ids=set())
         self.assertEqual(titles, [])
+
+    def test_does_not_gate_on_grade(self):
+        # Found live, 2026-11-30: this used to call store.catalogue(min_grade),
+        # which hard-excludes low-graded documents — inconsistent with every
+        # other retrieval path, where grade sorts but never gates.
+        cards = [{"id": "low", "title": "Low Grade Doc", "is_private": False,
+                 "folder_path": "", "topics": [], "grade": 1}]
+        with patch("app.reasoning.turbo.store.catalogue", return_value=cards) as mocked_catalogue:
+            titles = turbo.list_accessible_titles("prac1", accessible_private_ids=set())
+        mocked_catalogue.assert_called_once_with(1)
+        self.assertEqual(titles, ["Low Grade Doc"])
 
 
 class DraftAnswerStreamingTests(unittest.TestCase):

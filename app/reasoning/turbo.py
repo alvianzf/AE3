@@ -26,8 +26,7 @@ from ..patient.context import PatientContext
 _NO_THINKING = {"thinking": {"type": "disabled"}}
 
 
-def list_accessible_titles(practitioner_id: str, min_grade: int,
-                           accessible_private_ids: set[str],
+def list_accessible_titles(practitioner_id: str, accessible_private_ids: set[str],
                            folder: str = "", topic: str = "") -> list[str]:
     """Document titles only — no content, no embeddings, no retrieval —
     so draft_answer() below knows what the library covers without ever
@@ -35,8 +34,16 @@ def list_accessible_titles(practitioner_id: str, min_grade: int,
     the exact is_private/accessible-grant filter app/main.py's
     me_knowledge() already applies, plus store.in_scope() for folder/topic
     scoping parity with every other retrieval path (seed_search.seed()
-    applies the same filter for the same reason)."""
-    cards = store.catalogue(min_grade)
+    applies the same filter for the same reason).
+
+    Deliberately NOT grade-filtered — store.catalogue(1) gets everything.
+    Found live, 2026-11-30: this used to call store.catalogue(min_grade),
+    which (unlike every other retrieval path in this app) actually
+    excludes a candidate below the threshold rather than just sorting by
+    it — grade is a trust signal everywhere else, never a gate (see
+    seed_search.seed()'s own docstring), and a bare title carries no
+    content to need gating in the first place."""
+    cards = store.catalogue(1)
     cards = [c for c in cards if not c.get("is_private") or c["id"] in accessible_private_ids]
     cards = [c for c in cards if store.in_scope(c, folder, topic)]
     return [c["title"] for c in cards if c.get("title")]
