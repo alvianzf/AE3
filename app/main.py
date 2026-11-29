@@ -3942,7 +3942,13 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                 yield _sse({"event": "agent_start", "agent": "reasoner"})
                 t0 = time.monotonic()
                 reasoned = None
-                for kind, payload in reasoner.answer_streaming(body.question, patient, traversal):
+                # Its own prompt (reasoner.LIBRARY_CHAT_SYSTEM), not the
+                # consult REASONER_SYSTEM — found live, 2026-11-30: reusing
+                # the consult prompt produced "## Confirm with client" /
+                # "## Next steps" structure and client-consultation framing
+                # in a flow that has no client at all, just a library
+                # question. No `patient` param here on purpose, same reason.
+                for kind, payload in reasoner.library_answer_streaming(body.question, traversal):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
                     else:
@@ -3953,7 +3959,11 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
 
                 yield _sse({"event": "agent_start", "agent": "checker"})
                 t0 = time.monotonic()
-                verdict = llm_checker.check(body.question, reasoned, patient.as_query_text())
+                # "" not patient.as_query_text() — the neutral placeholder
+                # patient's "Client: General inquiry (no client)... none
+                # recorded..." boilerplate was being fed to the Checker as
+                # if it were real evidence, for a flow with no client at all.
+                verdict = llm_checker.check(body.question, reasoned, "")
                 _track(verdict["usage"])
                 yield _sse(_timed_done({"event": "agent_done", "agent": "checker", **verdict["usage"]}, t0))
                 if verdict["unsupported"]:

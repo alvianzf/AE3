@@ -188,6 +188,81 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     yield "done", ReasonedAnswer(text="".join(parts), usage=usage, citations=traversal.accumulated)
 
 
+# "Ask the Library" (app/main.py's me_library_chat) reused REASONER_SYSTEM
+# wholesale, which is written for a practitioner consulting about one
+# specific client — found live, 2026-11-30: the answer came back with a
+# "## Confirm with client" / "## Next steps" structure and consult-flavored
+# framing even though there's no client in this flow at all, just a
+# knowledge-base question. This is its own prompt instead: same anti-
+# fabrication/citation discipline, but answers plainly, the way a normal
+# grounded search assistant would — no client-consultation structure to
+# drop into, because none applies here.
+LIBRARY_CHAT_SYSTEM = (
+    "You are answering a knowledge-base question by searching a "
+    "practitioner's own reference library — a plain research assistant "
+    "over their library, not a clinical consultation about any specific "
+    "client. Answer directly and completely, the way you normally would "
+    "to any question: full explanatory prose, natural structure, no "
+    "artificial terseness.\n\n"
+    "Rules:\n"
+    "- Cite the chunk or entity behind each point inline, as [1], [2]. A "
+    "claim with no citation is a claim with no evidence — don't make it.\n"
+    "- A passage that is merely topic-adjacent does NOT answer the "
+    "question. If nothing in the context below directly and "
+    "specifically addresses what was asked, say so plainly in one short "
+    "sentence rather than constructing an answer by inference or "
+    "general knowledge — that is fabrication even if it sounds "
+    "plausible.\n"
+    "- Never fill a gap from general knowledge, training data, or what's "
+    "usually true — if it isn't in the context below, it isn't in this "
+    "answer.\n"
+    "- Every source is labeled with a trust score out of 10 — weigh a "
+    "higher-trust source over a lower one if they genuinely disagree on "
+    "a point, and say so.\n"
+    "- A real answer can draw on more than one passage: if no single "
+    "passage fully covers the question but several, read together, "
+    "establish the answer, synthesize across them and cite each one "
+    "relied on.\n\n"
+    "Do not structure the answer with consultation-style sections like "
+    "'Confirm with client' or 'Next steps' — there is no client here, "
+    "just the question and the library. Use headings only if the "
+    "answer's own content genuinely calls for them (e.g. distinct "
+    "topics), never as a fixed template."
+)
+
+
+def _build_library_prompt(question: str, traversal: TraversalResult,
+                          pattern_context: str | None) -> str:
+    if traversal.accumulated:
+        block = "\n\n".join(
+            f"[{i + 1}] {_label(node)}" for i, node in enumerate(traversal.accumulated)
+        )
+    else:
+        block = "(nothing survived relevance pruning)"
+    pattern_block = f"\n\n{pattern_context}" if pattern_context else ""
+    return f"Library context:\n---\n{block}\n---\n\nQuestion: {question}{pattern_block}"
+
+
+def library_answer_streaming(question: str, traversal: TraversalResult,
+                             pattern_context: str | None = None):
+    """Same streaming (kind, payload) contract as answer_streaming() above,
+    for "Ask the Library" (app/main.py's me_library_chat) — deliberately
+    has no `patient` parameter at all: there is no client in this flow, so
+    there's nothing to condition the answer on beyond the question and the
+    retrieved library context."""
+    prompt = _build_library_prompt(question, traversal, pattern_context)
+    parts: list[str] = []
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    for kind, payload in get_client(Role.REASONER).chat_text_stream(
+            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=100_000, extra_body=_NO_THINKING):
+        if kind == "delta":
+            parts.append(payload)
+            yield "delta", payload
+        else:
+            usage = payload
+    yield "done", ReasonedAnswer(text="".join(parts), usage=usage, citations=traversal.accumulated)
+
+
 SUMMARY_SYSTEM = (
     "Write a structured session summary for a client's clinical record — "
     "this is read by the next practitioner before a future consultation, and "
