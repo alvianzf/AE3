@@ -2228,6 +2228,58 @@ def list_practitioners_public_query(body: PractitionerFilter) -> list[dict]:
     return list_practitioners_public(body.specialty, body.language)
 
 
+@app.post("/api/practitioners")
+async def public_create_practitioner(request: Request) -> dict:
+    """Public self-signup — found live, 2026-11-30: this route never
+    existed at all, even though web/src/routes/(public)/join/+page.svelte
+    has always POSTed here (every submission 405'd) and
+    admin_create_practitioner's own docstring above refers to "public
+    signup (POST /api/practitioners)" as if it did. Practitioner signup
+    via the public website has been completely broken with no indication
+    why, for an unknown period.
+
+    Unlike POST /api/admin/practitioners, this lands in the pending
+    review queue (core_store.create_practitioner_pending, no
+    auto-approve) rather than being immediately approved — nobody is
+    vouching for this applicant yet. multipart/form-data, not JSON, to
+    match the admin-profile-update route's own handling of an optional
+    photo upload (app/main.py's me_update_profile) — the join form
+    submits the same shape.
+    """
+    form = await request.form()
+    name = str(form.get("name", "")).strip()
+    email = str(form.get("email", "")).strip()
+    password = str(form.get("password", ""))
+    if not name or not email or not password:
+        raise HTTPException(400, "Name, email, and password are required.")
+    auth.check_email_format(email)
+    if core_store.get_practitioner_by_email(email) is not None:
+        raise HTTPException(409, "A practitioner with that email already exists.")
+    auth.check_password_strength(password)
+    try:
+        specialties = json.loads(form.get("specialties") or "[]")
+        languages = json.loads(form.get("languages") or "[]")
+        years_experience = int(form.get("years_experience") or 0)
+        consultation_price_cents = int(form.get("consultation_price_cents") or 0)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, "Invalid value for years_experience, "
+                            "consultation_price_cents, specialties, or languages.") from exc
+
+    practitioner = core_store.create_practitioner_pending(
+        email=email, password_hash=auth.hash_password(password), name=name,
+        bio=str(form.get("bio", "")), specialties=specialties, languages=languages,
+        years_experience=years_experience, consultation_price_cents=consultation_price_cents,
+    )
+
+    photo = form.get("photo")
+    if photo is not None and getattr(photo, "filename", ""):
+        raw = await photo.read()
+        photo_path = _save_photo(practitioner["id"], photo, raw)
+        practitioner = core_store.update_practitioner_profile(practitioner["id"], photo_path=photo_path)
+
+    return _public(practitioner)
+
+
 @app.get("/api/practitioners/{practitioner_id}")
 def get_practitioner_public(practitioner_id: str) -> dict:
     practitioner = core_store.get_practitioner(practitioner_id)
