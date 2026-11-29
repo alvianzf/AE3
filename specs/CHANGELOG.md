@@ -1,5 +1,16 @@
 # Specs changelog
 
+## 2026-11-30 — v16, retrieval recall investigation & Ask the Library prompt fix
+
+See [v16/README.md](v16/README.md). Dedicated investigation into a
+recurring practitioner complaint ("the library has it but Consult says
+no"), confirmed and fixed two real bugs, flagged one open decision:
+- **CLI ingestion never mirrored into pgvector** ([v16/01](v16/01-retrieval-recall-and-answer-availability.md)): `app/ingestion/pipeline.py`'s `ingest()` wrote to Neo4j but never called `pgvector_store.save_chunk_embeddings()`, so any document ingested via the CLI (`app/cli.py`'s `cmd_ingest`) was permanently invisible to General Lookup. Confirmed locally (11/12 dev documents missing); checked against production and found clean (production's library was built entirely through the web-upload path) — fixed regardless, since the bug is real wherever the CLI path is used.
+- **Orphaned pgvector rows after document deletion**: found live while checking the above against production — 2 documents deleted from the admin library still had full pgvector rows, meaning General Lookup could still surface and cite a document that no longer existed. Cleaned up directly in production after confirming neither document still existed in Neo4j.
+- **Reasoner-vs-Checker refusal asymmetry (open decision, not changed)**: `REASONER_SYSTEM` forbids any clinical inference not directly and specifically stated; `llm_checker.py`'s `CHECK_SYSTEM` explicitly allows "a reasonable clinical inference drawn directly from facts the evidence actually states" when judging that same answer afterward. The generation-time bar is measurably stricter than the system's own verification-time bar — likely the dominant remaining cause of the complaint, flagged for a product decision rather than changed unilaterally.
+- **Turbo mode's title list hard-filtered by grade** (minor, fixed): `list_accessible_titles()` called `store.catalogue(min_grade)`, which excludes rather than just sorts — inconsistent with every other retrieval path. Now calls `store.catalogue(1)`.
+- **Ask the Library's answer prompt** reused the consult `REASONER_SYSTEM` wholesale, producing "## Confirm with client" / "## Next steps" structure in a flow with no client. New `reasoner.LIBRARY_CHAT_SYSTEM` + `library_answer_streaming()` drops the consultation template for a plain grounded-answer prompt, and stopped feeding the neutral placeholder patient's "none recorded" boilerplate to the Checker as if it were real evidence.
+
 ## 2026-11-05 — v15, library studio & tags window, multi-file uploads, graph overhaul, responsive mobile shell & consult AI briefing
 
 See [v15/README.md](v15/README.md). Shipped comprehensive v15 feature suite and architectural reconciliation ([v15/11](v15/11-v15-system-drift-and-architecture-reconciliation.md)):
