@@ -17,14 +17,22 @@ from ..graph import store
 from ..patient.context import PatientContext
 from ..retrieval.traversal import TraversalResult
 
-# moonshotai/Kimi-K3's hidden chain-of-thought pass costs 30-120s+ per
+# moonshotai/Kimi-K3's hidden chain-of-thought pass cost 30-120s+ per
 # call with no visible quality difference on this app's prompts (found
-# live, 2026-09-14) — disabled for every Reasoner call. Harmless to leave
-# on unconditionally even now that the default REASONER_MODEL is Qwen3-235B
-# (config.py) — a non-reasoning model with no "thinking" field of its own
-# just ignores this extra_body key (confirmed live), so this stays applied
-# regardless of which model REASONER_MODEL actually points at, including a
-# future switch back to Kimi-K3 on a dedicated EU endpoint.
+# live, 2026-09-14) — this used to be applied unconditionally to every
+# Reasoner call for that reason. Found live, 2026-11-30, researching why
+# answers sometimes read as reciting evidence rather than reasoning about
+# it: on the "anthropic" provider (app/clients/anthropic_client.py),
+# Role.REASONER already ignores whatever extra_body a call site passes
+# and leaves thinking at Opus 5/Sonnet 5's adaptive default — so this
+# constant, passed from here, was only ever doing anything on the Nebius
+# side, where it blocks a thinking-capable REASONER_MODEL (if one is ever
+# configured) from reasoning at all. No longer passed by any Role.REASONER
+# free-text call below (chat_text/chat_text_stream) for that reason — see
+# each call site's own comment. Still used for Role.CHECKER calls in this
+# file (summarize_session, generate_consult_intake_summary): those are
+# short, format-bound notes, not the citation-grounded answer, so the
+# original cost/latency reasoning still applies to them unchanged.
 _NO_THINKING = {"thinking": {"type": "disabled"}}
 
 REASONER_SYSTEM = (
@@ -181,8 +189,19 @@ def _build_answer_prompt(question: str, patient: PatientContext, traversal: Trav
 def answer(question: str, patient: PatientContext, traversal: TraversalResult,
           unsupported: list[str] | None = None, pattern_context: str | None = None) -> ReasonedAnswer:
     prompt = _build_answer_prompt(question, patient, traversal, unsupported, pattern_context)
+    # No extra_body here (see _NO_THINKING's own comment above) — this is
+    # the one call in the whole pipeline where letting the model actually
+    # think pays for itself: synthesizing across several passages, or
+    # weighing conflicting sources, is reasoning, not formatting.
+    # app/clients/anthropic_client.py's chat_text already leaves thinking
+    # at its adaptive default specifically for Role.REASONER regardless of
+    # what's passed here; on Nebius this is currently a no-op (REASONER_
+    # MODEL defaults to an Instruct, not Thinking, checkpoint — see
+    # config.py), but stays correct and automatically engages real
+    # reasoning the day that model is pointed at a thinking-capable one,
+    # instead of this call site hardcoding it off either way.
     text, usage = get_client(Role.REASONER).chat_text(
-        REASONER_SYSTEM, prompt, max_tokens=100_000, extra_body=_NO_THINKING)
+        REASONER_SYSTEM, prompt, max_tokens=100_000)
     return ReasonedAnswer(text=text, usage=usage, citations=traversal.accumulated)
 
 
@@ -201,8 +220,11 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     prompt = _build_answer_prompt(question, patient, traversal, unsupported, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
+    # Same "let the Reasoner actually think" reasoning as answer() above —
+    # no extra_body, so AnthropicLLMClient's role-based default (adaptive
+    # thinking for Role.REASONER) applies here too.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-        REASONER_SYSTEM, prompt, max_tokens=100_000, extra_body=_NO_THINKING):
+        REASONER_SYSTEM, prompt, max_tokens=100_000):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -292,8 +314,9 @@ def library_answer_streaming(question: str, traversal: TraversalResult,
     prompt = _build_library_prompt(question, traversal, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
+    # Same "let the Reasoner actually think" reasoning as answer() above.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=100_000, extra_body=_NO_THINKING):
+            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=100_000):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -775,6 +798,10 @@ def generate_session_document(
         f"Numbered sources behind that consultation:\n{source_block}"
         f"{prior_block}{instruction_block}{pattern_block}{patient_block}{history_block}"
     )
+    # Same "let the Reasoner actually think" reasoning as answer() above —
+    # drafting a clinical note/client report from a whole consultation's
+    # worth of sources and history is exactly the kind of synthesis that
+    # benefits from it.
     text, usage = get_client(Role.REASONER).chat_text(
-        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=100_000, extra_body=_NO_THINKING)
+        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=100_000)
     return text, usage, sources

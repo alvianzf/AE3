@@ -23,8 +23,6 @@ from ..clients.llm_client import Role, get_client
 from ..graph import store
 from ..patient.context import PatientContext
 
-_NO_THINKING = {"thinking": {"type": "disabled"}}
-
 
 def list_accessible_titles(practitioner_id: str, accessible_private_ids: set[str],
                            folder: str = "", topic: str = "") -> list[str]:
@@ -101,8 +99,15 @@ def draft_answer_streaming(question: str, patient: PatientContext, titles: list[
     prompt = _build_draft_prompt(question, patient, titles, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
+    # Found live, 2026-11-30 (app/reasoning/reasoner.py's _NO_THINKING
+    # comment has the full story): no extra_body here — on the Anthropic
+    # provider, Role.REASONER already gets adaptive thinking regardless of
+    # what's passed; this draft, answering from general knowledge with no
+    # retrieved evidence to lean on, is exactly the kind of call that
+    # benefits from it. On Nebius this is currently a no-op (REASONER_MODEL
+    # defaults to a non-thinking Instruct checkpoint) but stays correct.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-            TURBO_DRAFT_SYSTEM, prompt, max_tokens=100_000, extra_body=_NO_THINKING):
+            TURBO_DRAFT_SYSTEM, prompt, max_tokens=100_000):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload

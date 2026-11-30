@@ -11,7 +11,7 @@ from __future__ import annotations
 from ..clients.llm_client import Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
-from .pgvector_store import search
+from .pgvector_store import search, search_fulltext
 from .seed_search import form_search_query
 from .traversal import TraversalResult
 
@@ -65,26 +65,36 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
                  accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
     raw_rows = search(raw_embedding, top_k=k, min_grade=min_grade,
                       accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+    # Found live, 2026-11-30: this path was pure embedding similarity —
+    # an exact term a semantic embedding doesn't lock onto precisely (a
+    # drug name, a lab code, an acronym) could be missed entirely.
+    # Keyword search on the formed query (same text seed_search.seed()'s
+    # own fulltext hit uses) alongside the two vector searches above,
+    # merged the same way — this is the fast path's version of the
+    # vector+fulltext hybrid seed_search.seed() already does for
+    # deep_research.
+    fulltext_rows = search_fulltext(search_query, top_k=k, min_grade=min_grade,
+                                    accessible_private_ids=accessible_private_ids,
+                                    folder=folder, topic=topic)
     seen_ids: set[str] = set()
     merged_rows = []
-    for r in (*rows, *raw_rows):
+    for r in (*rows, *raw_rows, *fulltext_rows):
         if r["id"] in seen_ids:
             continue
         seen_ids.add(r["id"])
         merged_rows.append(r)
+    # `score` (cosine similarity to the query, from pgvector_store.search())
+    # carried through rather than dropped — the cap below uses it to keep
+    # each document's most *relevant* chunks, and a future rerank step can
+    # read it without another round-trip to Postgres.
     accumulated = [
         {
             "id": r["id"], "text": r["text"], "document_title": r["document_title"],
-            "document_id": r["document_id"], "grade": r["grade"],
+            "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
             "page_start": r["page_start"], "page_end": r["page_end"],
         }
         for r in merged_rows
     ]
-    # Grade no longer filters these results (pgvector_store.search()) —
-    # it orders them instead, so a higher-trust source lists (and gets
-    # cited) ahead of a lower-trust one for the same question, same
-    # reasoning as GraphTraversalRetriever's own sort.
-    accumulated.sort(key=lambda c: c["grade"], reverse=True)
     # Found live, 2026-11-30: unlike deep_research (which caps chunks per
     # document via main.py's _cap_chunks_per_document, applied to its
     # final accumulated context), general_lookup had no such cap at all —
@@ -93,9 +103,18 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # often needs (a real benchmark run returned 5 of 15 chunks from one
     # document). Capped here, at the source, so every caller of lookup()
     # (consult, turbo's verification search, Ask the Library) benefits
-    # without each call site needing its own cap. Applied after the
-    # trust-sort above, so this keeps each document's highest-trust
-    # chunks, not an arbitrary subset.
+    # without each call site needing its own cap.
+    #
+    # Capped on `merged_rows`' own order — the similarity rank pgvector
+    # already returned, preserved through the merge above — not on grade.
+    # Found live, 2026-11-30 (this cap's own first version): capping after
+    # a grade-sort drops a document's *least-trusted* chunks first, which
+    # is NOT the same thing as its least-relevant ones — grade is a static
+    # per-document trust score, unrelated to which of that document's
+    # chunks actually answer this question. Capping by relevance order
+    # instead (same fix seed_search.seed()'s own per-document cap already
+    # got right) keeps each document's best-matching chunks, never trading
+    # a more relevant passage away for an equally-trusted but off-topic one.
     per_doc_count: dict[str, int] = {}
     capped = []
     for c in accumulated:
@@ -104,6 +123,13 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
             continue
         per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
         capped.append(c)
+    # Grade no longer filters these results (pgvector_store.search()) —
+    # it orders them instead, so a higher-trust source lists (and gets
+    # cited) ahead of a lower-trust one for the same question, same
+    # reasoning as GraphTraversalRetriever's own sort. Sorted for
+    # presentation only, after the relevance-order cap above — never
+    # before it.
+    capped.sort(key=lambda c: c["grade"], reverse=True)
     accumulated = capped
     return TraversalResult(
         accumulated=accumulated, path_log=[], depth_reached=0,

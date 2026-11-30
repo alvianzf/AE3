@@ -69,6 +69,25 @@ def ensure_schema() -> None:
             "ALTER TABLE chunk_embeddings ADD COLUMN IF NOT EXISTS "
             "topics TEXT[] NOT NULL DEFAULT '{}'"
         )
+        # Found live, 2026-11-30: general_lookup had no keyword/fulltext
+        # search at all — pure embedding similarity, unlike deep_research's
+        # seed_search.seed(), which already pairs vector search with
+        # Neo4j's fulltext index. An exact term an embedding doesn't lock
+        # onto precisely (a drug name, a lab code, an acronym like "DUTCH"
+        # or "ACTH") can be missed entirely with vector-only search.
+        # GENERATED/STORED (not computed per query) + GIN index, same
+        # reasoning as the vector column having no ANN index yet: cheap
+        # enough at this corpus size, and the generated column means a
+        # keyword search doesn't re-tokenize all 16k+ rows' text on every
+        # query the way a plain to_tsvector(text) in the WHERE clause would.
+        conn.executescript(
+            "ALTER TABLE chunk_embeddings ADD COLUMN IF NOT EXISTS "
+            "text_fts tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED"
+        )
+        conn.executescript(
+            "CREATE INDEX IF NOT EXISTS chunk_embeddings_text_fts_idx "
+            "ON chunk_embeddings USING GIN (text_fts)"
+        )
 
 
 def save_chunk_embeddings(document_id: str, document_title: str, grade: int,
@@ -203,6 +222,45 @@ def search(query_embedding: list[float], top_k: int, min_grade: int,
             LIMIT %s
             """,
             [_vec_literal(query_embedding), *params, _vec_literal(query_embedding), top_k],
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def search_fulltext(query: str, top_k: int, min_grade: int,
+                    accessible_private_ids: set[str] | None = None,
+                    folder: str = "", topic: str = "") -> list[dict]:
+    """Keyword search alongside search()'s vector similarity — same
+    row shape and the same access/scope filters, but ranked on Postgres
+    full-text (`ts_rank` against `text_fts`, English stemming) instead of
+    cosine distance. `score` here is a ts_rank value, not comparable
+    across calls to search() — each is only meaningful as its own
+    ranking, same as seed_search.seed() treats its vector and fulltext
+    hits as separate ranked lists merged by id, not by a shared score.
+
+    Found live, 2026-11-30: general_lookup had no keyword search at all
+    (see ensure_schema()'s text_fts column) — this closes that gap."""
+    accessible_private_ids = accessible_private_ids or set()
+    filters = ["(NOT is_private OR document_id = ANY(%s))", "text_fts @@ plainto_tsquery('english', %s)"]
+    params: list = [list(accessible_private_ids), query]
+    if folder:
+        filters.append("(folder_path = %s OR starts_with(folder_path, %s))")
+        params += [folder, f"{folder}/"]
+    if topic:
+        filters.append("%s = ANY(topics)")
+        params.append(topic)
+    where = " AND ".join(filters)
+    with core_connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT chunk_id AS id, document_id, document_title, grade, text,
+                   page_start, page_end,
+                   ts_rank(text_fts, plainto_tsquery('english', %s)) AS score
+            FROM chunk_embeddings
+            WHERE {where}
+            ORDER BY score DESC
+            LIMIT %s
+            """,
+            [query, *params, top_k],
         ).fetchall()
         return [dict(r) for r in rows]
 

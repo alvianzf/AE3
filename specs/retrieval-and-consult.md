@@ -148,28 +148,55 @@ embedding the raw question directly previously returned completely
 unrelated chunks for a short/vague question ("data for athletes")
 because a 3-4 word query has too little to lock onto in embedding space.
 It pays the same one cheap `Role.ANSWER_ENGINE` call deep_research's
-seed stage already pays, then searches **two embeddings, not one**:
+seed stage already pays, then searches **three ways**: vector search on
 `f"{patient.as_query_text()}\n\nQuestion: {search_query}"` (the formed
-query) and `f"{patient.as_query_text()}\n\nQuestion: {question}"` (the
-practitioner's raw wording), batched into a single `Role.EMBEDDER.embed()`
-call. Each gets its own `pgvector_store.search()`, and the two result
-sets are merged, deduped by chunk id. This exists because a single
-LLM-formed paraphrase can itself drift from how the source material is
-actually worded — found live, 2026-11-30: real answers going missing
-despite the source genuinely being in the library, with no second
-attempt from a different angle before the pipeline gave up. Costs one
-extra string in the already-batched embed call and one extra (cheap,
-no-ANN-index) pgvector query — no new LLM reasoning call. The merged
-result is then capped to `cfg.traversal_max_chunks_per_document_final`
-chunks per document (applied after the trust-sort, so each document's
-highest-trust chunks survive) — found live, 2026-11-30: with no cap here
-(deep_research has one, general_lookup didn't), a real benchmark run
-returned 5 of 15 chunks from a single document, crowding out the
-cross-document coverage a real answer often needs. It returns a
-`TraversalResult` shaped identically to the deep_research path
-(`depth_reached=0, stopped_reason="general_lookup"`, empty `path_log`)
-so every downstream consumer (Reasoner, Checker, the SSE result builder)
-handles it with no special-casing.
+query) and on `f"{patient.as_query_text()}\n\nQuestion: {question}"` (the
+practitioner's raw wording) — the two embeddings batched into a single
+`Role.EMBEDDER.embed()` call — plus a Postgres full-text (`ts_rank`)
+search on `search_query` via `pgvector_store.search_fulltext()`. All
+three hit `pgvector_store`'s `chunk_embeddings` table, and all three
+result sets are merged, deduped by chunk id, in that order. The two
+vector searches exist because a single LLM-formed paraphrase can itself
+drift from how the source material is actually worded — found live,
+2026-11-30: real answers going missing despite the source genuinely
+being in the library, with no second attempt from a different angle
+before the pipeline gave up. The full-text search exists because a pure
+embedding search can miss an exact term it doesn't lock onto precisely —
+a drug name, a lab code, an acronym — found live, 2026-11-30,
+researching recall gaps: unlike `seed_search.seed()` (deep_research's
+seed stage, which already pairs vector search with Neo4j's fulltext
+index), `general_lookup` had no keyword search at all. `search_fulltext()`
+ranks on `text_fts`, a `GENERATED ALWAYS AS (to_tsvector('english',
+text)) STORED` column with a GIN index (`pgvector_store.ensure_schema()`)
+— generated once at write time, not re-tokenized per query, same "small
+corpus, no ANN index yet" reasoning as the vector column. Costs one
+extra string in the already-batched embed call, one extra (cheap,
+no-ANN-index) pgvector vector query, and one GIN-indexed fulltext
+query — no new LLM reasoning call.
+
+The merged result is then capped to `cfg.traversal_max_chunks_per_document_final`
+chunks per document, **on the merge's own relevance order** (the rank
+each of the three searches above already returned, preserved through
+the dedup) — found live, 2026-11-30: with no cap here at all (deep_research
+has one, general_lookup didn't), a real benchmark run returned 5 of 15
+chunks from a single document, crowding out the cross-document coverage
+a real answer often needs; this cap's own first version then capped
+*after* sorting by grade, which found a live bug of its own — capping
+by grade drops a document's least-*trusted* chunks, not its
+least-*relevant* ones, since grade is a static per-document trust score
+with no idea which of that document's chunks actually answers this
+question. Fixed to cap on relevance order (same fix `seed_search.seed()`'s
+own per-document cap already had right), then sort the capped result by
+grade only for presentation — never before the cap. Each chunk's
+cosine-similarity or `ts_rank` `score` is carried through onto the final
+record (previously computed by `pgvector_store.search()` and silently
+discarded) so a future reranking pass can use it without a second round
+trip to Postgres.
+
+It returns a `TraversalResult` shaped identically to the deep_research
+path (`depth_reached=0, stopped_reason="general_lookup"`, empty
+`path_log`) so every downstream consumer (Reasoner, Checker, the SSE
+result builder) handles it with no special-casing.
 
 ### The Reasoner
 
@@ -177,6 +204,37 @@ handles it with no special-casing.
 every consult answer (`answer()` / `answer_streaming()`, on
 `Role.REASONER`, streamed via `answer_streaming` in the live consult
 path). Key points as the prompt currently reads:
+
+**Extended thinking is enabled for every Role.REASONER free-text call**
+(`answer()`/`answer_streaming()`, `library_answer_streaming()`,
+`generate_session_document()`, and `turbo.draft_answer_streaming()`) —
+none of them pass `extra_body` to `chat_text`/`chat_text_stream` any
+more. Found live, 2026-11-30, researching why answers sometimes read as
+reciting evidence rather than reasoning about it: every one of these
+calls used to pass `extra_body=_NO_THINKING`
+(`{"thinking": {"type": "disabled"}}`), inherited from a Kimi-K3-era
+cost decision (30-120s+ with no visible quality gain at the time,
+2026-09-14). On the "anthropic" provider (`app/clients/anthropic_client.py`),
+`Role.REASONER`'s `chat_text`/`chat_text_stream` already ignore whatever
+`extra_body` a call site passes and leave thinking at Opus 5/Sonnet 5's
+adaptive default — so the disable dict was only ever doing anything on
+the Nebius side, where it unconditionally blocked a thinking-capable
+`REASONER_MODEL` from reasoning at all, with no way to turn it back on
+short of a code change at every call site. Removed from every Reasoner
+free-text call for that reason; harmless either way today (Nebius's
+default `REASONER_MODEL`, `Qwen/Qwen3-235B-A22B-Instruct-2507`, has no
+thinking mode to enable in the first place — the Instruct, not Thinking,
+checkpoint), but it now engages automatically the day `REASONER_MODEL`
+points at a thinking-capable deployment, on either provider, with no
+further code change — a Qwen3 thinking-capable deployment defaults to
+thinking **on** unless explicitly disabled (found live, 2026-09-15).
+Still used for every `Role.CHECKER` call in `reasoner.py`
+(`summarize_session`, `generate_consult_intake_summary`'s LLM fallback)
+and every structured-output (`chat_json`) call anywhere — those are
+short, format-bound notes/extractions, not the citation-grounded answer
+the original cost/latency tradeoff was about, and (on Anthropic)
+`chat_json`'s forced `tool_choice` is structurally incompatible with
+extended thinking regardless.
 
 - Speaks in first person as a colleague ("what you 'know'"), never
   describes itself as searching or querying a database.

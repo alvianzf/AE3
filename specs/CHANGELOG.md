@@ -1,5 +1,58 @@
 # Specs changelog
 
+## 2026-11-30 — RAG accuracy/recall/reasoning research pass (second follow-up)
+
+Researched further ways to make RAG answers more accurate, reason rather
+than recite, and not miss library content. Found and fixed, all in
+`general_lookup.lookup()`/`pgvector_store.py` and the Reasoner-tier
+call sites:
+
+- **Cap-ordering bug, introduced by this same day's earlier per-document
+  cap.** It capped *after* sorting by grade, which drops a document's
+  least-trusted chunks, not its least-relevant ones — those aren't the
+  same thing, since grade is a static per-document trust score with no
+  idea which chunk actually answers the live question. Fixed to cap on
+  the original relevance order instead (matching `seed_search.seed()`'s
+  own per-document cap, which already had this right), sorting by grade
+  only for presentation, after the cap.
+- **No fulltext/keyword search in general_lookup.** It was pure
+  embedding similarity even after the earlier dual-embedding fix — an
+  exact term an embedding doesn't lock onto precisely (a drug name, a
+  lab code, an acronym) could be missed entirely. New
+  `pgvector_store.search_fulltext()` (Postgres `ts_rank` against a new
+  generated+GIN-indexed `text_fts` column) runs alongside the two vector
+  searches, merged the same way — general_lookup's version of the
+  vector+fulltext hybrid `seed_search.seed()` already does for
+  deep_research.
+- **Relevance score discarded before it reached the Reasoner.**
+  `pgvector_store.search()` always computed a cosine-similarity `score`
+  per row; `general_lookup` dropped it before building its final
+  records. Now carried through onto each citation, so a future
+  reranking pass doesn't need a second round-trip to Postgres.
+- **Extended thinking disabled for every Role.REASONER free-text call**
+  (`reasoner.answer()`/`answer_streaming()`/`library_answer_streaming()`/
+  `generate_session_document()`, `turbo.draft_answer_streaming()`) — a
+  Kimi-K3-era cost decision (2026-09-14) that, on today's "anthropic"
+  provider, was a no-op for the actual live traffic (Role.REASONER
+  already ignores it and gets Opus 5/Sonnet 5's adaptive thinking
+  regardless) but permanently blocked a thinking-capable Nebius
+  `REASONER_MODEL` from ever reasoning, with no way back on short of a
+  code change at every call site. Removed from all five call sites;
+  `Role.CHECKER` calls and every structured-output (`chat_json`) call
+  keep it, unaffected, since those are format-bound, not the answer
+  itself, and (on Anthropic) forced tool-use is structurally
+  incompatible with extended thinking anyway.
+
+Not done (flagged, not pursued this pass): contextual chunk embeddings
+(prepending a document-context header before embedding, Anthropic's own
+published "Contextual Retrieval" technique) — the highest-leverage
+remaining recall fix, but requires re-embedding/re-ingesting the whole
+library to benefit existing documents, a bigger cost/time decision than
+this pass's fixes; and a persistent recall regression eval set, so a
+future change can't silently reintroduce a recall gap with nothing
+catching it. See specs/retrieval-and-consult.md's general_lookup and
+Reasoner sections.
+
 ## 2026-11-30 — Retrieval depth/breadth + chunk quality + anti-hedging (RAG follow-up)
 
 Same benchmark that surfaced the Checker meta-commentary issue below also

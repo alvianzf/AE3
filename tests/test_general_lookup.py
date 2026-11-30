@@ -22,7 +22,8 @@ class GeneralLookupTests(unittest.TestCase):
                   return_value=("athletic performance sports medicine data",
                                {"input_tokens": 10, "output_tokens": 5})) as mocked_form_query, \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
-            patch("app.retrieval.general_lookup.search", return_value=[]) as mocked_search:
+            patch("app.retrieval.general_lookup.search", return_value=[]) as mocked_search, \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
             # Two embeddings now (formed query + raw question), batched in
             # one embed() call — see lookup()'s "Found live, 2026-11-30" note.
             mocked_get_client.return_value.embed.return_value = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
@@ -40,17 +41,45 @@ class GeneralLookupTests(unittest.TestCase):
         # Searched once per embedding (formed query + raw question).
         self.assertEqual(mocked_search.call_count, 2)
 
-    def test_accumulated_results_sorted_by_grade_descending(self):
-        rows = [
-            {"id": "a", "text": "low", "document_title": "D1", "document_id": "d1",
-             "grade": 3, "page_start": 1, "page_end": 1},
-            {"id": "b", "text": "high", "document_title": "D2", "document_id": "d2",
-             "grade": 9, "page_start": 1, "page_end": 1},
+    def test_fulltext_search_can_find_what_vector_search_misses(self):
+        """Found live, 2026-11-30: general_lookup was pure embedding
+        similarity — an exact term (a drug name, a lab code, an acronym)
+        an embedding doesn't lock onto precisely could be missed
+        entirely. Keyword search on the formed query, alongside the two
+        vector searches, same merge-by-id as the raw-question search."""
+        vector_rows = [
+            {"id": "a", "text": "a", "document_title": "D1", "document_id": "d1",
+             "grade": 5, "score": 0.5, "page_start": 1, "page_end": 1},
+        ]
+        fulltext_only_row = [
+            {"id": "c", "text": "exact term match", "document_title": "D3",
+             "document_id": "d3", "grade": 6, "score": 0.8, "page_start": 1, "page_end": 1},
         ]
         with patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
-            patch("app.retrieval.general_lookup.search", return_value=rows):
+            patch("app.retrieval.general_lookup.search", return_value=vector_rows), \
+            patch("app.retrieval.general_lookup.search_fulltext",
+                 return_value=fulltext_only_row) as mocked_fulltext:
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
+
+            result = general_lookup.lookup("q", _patient(), min_grade=1)
+
+        mocked_fulltext.assert_called_once()
+        self.assertEqual({c["id"] for c in result.accumulated}, {"a", "c"})
+
+    def test_accumulated_results_sorted_by_grade_descending(self):
+        rows = [
+            {"id": "a", "text": "low", "document_title": "D1", "document_id": "d1",
+             "grade": 3, "score": 0.5, "page_start": 1, "page_end": 1},
+            {"id": "b", "text": "high", "document_title": "D2", "document_id": "d2",
+             "grade": 9, "score": 0.5, "page_start": 1, "page_end": 1},
+        ]
+        with patch("app.retrieval.general_lookup.form_search_query",
+                  return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+            patch("app.retrieval.general_lookup.search", return_value=rows), \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -63,18 +92,19 @@ class GeneralLookupTests(unittest.TestCase):
         must not appear twice."""
         query_rows = [
             {"id": "a", "text": "a", "document_title": "D1", "document_id": "d1",
-             "grade": 5, "page_start": 1, "page_end": 1},
+             "grade": 5, "score": 0.5, "page_start": 1, "page_end": 1},
         ]
         raw_rows = [
             {"id": "a", "text": "a", "document_title": "D1", "document_id": "d1",
-             "grade": 5, "page_start": 1, "page_end": 1},
+             "grade": 5, "score": 0.5, "page_start": 1, "page_end": 1},
             {"id": "b", "text": "b", "document_title": "D2", "document_id": "d2",
-             "grade": 7, "page_start": 1, "page_end": 1},
+             "grade": 7, "score": 0.5, "page_start": 1, "page_end": 1},
         ]
         with patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
-            patch("app.retrieval.general_lookup.search", side_effect=[query_rows, raw_rows]):
+            patch("app.retrieval.general_lookup.search", side_effect=[query_rows, raw_rows]), \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -90,17 +120,18 @@ class GeneralLookupTests(unittest.TestCase):
         cfg.traversal_max_chunks_per_document_final (4 by default)."""
         many_from_one_doc = [
             {"id": f"d1:{i}", "text": f"t{i}", "document_title": "D1", "document_id": "d1",
-             "grade": 9 - i, "page_start": 1, "page_end": 1}
+             "grade": 9 - i, "score": 1.0 - i * 0.1, "page_start": 1, "page_end": 1}
             for i in range(6)
         ]
         few_from_other = [
             {"id": "d2:0", "text": "t", "document_title": "D2", "document_id": "d2",
-             "grade": 5, "page_start": 1, "page_end": 1},
+             "grade": 5, "score": 0.9, "page_start": 1, "page_end": 1},
         ]
         with patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
-            patch("app.retrieval.general_lookup.search", side_effect=[many_from_one_doc, few_from_other]):
+            patch("app.retrieval.general_lookup.search", side_effect=[many_from_one_doc, few_from_other]), \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -113,6 +144,39 @@ class GeneralLookupTests(unittest.TestCase):
         # not an arbitrary subset.
         kept_grades = [c["grade"] for c in result.accumulated if c["document_id"] == "d1"]
         self.assertEqual(kept_grades, [9, 8, 7, 6])
+
+    def test_cap_keeps_most_relevant_chunks_not_just_highest_grade(self):
+        """Found live, 2026-11-30 (this cap's own first version): the cap
+        used to sort by grade BEFORE capping, which drops a document's
+        least-TRUSTED chunks, not its least-RELEVANT ones — those are
+        different things, since grade is a static per-document trust
+        score with no idea which chunk actually answers this question.
+        Here the chunk most relevant to the query (highest `score`) has
+        the LOWEST grade in its document — the cap must still keep it."""
+        rows = [
+            {"id": "d1:most-relevant-low-grade", "text": "t", "document_title": "D1",
+             "document_id": "d1", "grade": 1, "score": 0.99, "page_start": 1, "page_end": 1},
+            {"id": "d1:2", "text": "t", "document_title": "D1", "document_id": "d1",
+             "grade": 8, "score": 0.5, "page_start": 1, "page_end": 1},
+            {"id": "d1:3", "text": "t", "document_title": "D1", "document_id": "d1",
+             "grade": 7, "score": 0.4, "page_start": 1, "page_end": 1},
+            {"id": "d1:4", "text": "t", "document_title": "D1", "document_id": "d1",
+             "grade": 6, "score": 0.3, "page_start": 1, "page_end": 1},
+            {"id": "d1:least-relevant-high-grade", "text": "t", "document_title": "D1",
+             "document_id": "d1", "grade": 9, "score": 0.1, "page_start": 1, "page_end": 1},
+        ]
+        with patch("app.retrieval.general_lookup.form_search_query",
+                  return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+            patch("app.retrieval.general_lookup.search", side_effect=[rows, []]), \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
+
+            result = general_lookup.lookup("q", _patient(), min_grade=1)
+
+        kept_ids = {c["id"] for c in result.accumulated}
+        self.assertIn("d1:most-relevant-low-grade", kept_ids)
+        self.assertNotIn("d1:least-relevant-high-grade", kept_ids)
 
 
 if __name__ == "__main__":
