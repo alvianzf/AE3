@@ -51,16 +51,34 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     """
     search_query, query_usage = form_search_query(question, patient)
     query_text = f"{patient.as_query_text()}\n\nQuestion: {search_query}"
-    embedding = get_client(Role.EMBEDDER).embed([query_text])[0]
-    rows = search(embedding, top_k=top_k or cfg.traversal_seed_top_k, min_grade=min_grade,
+    # Found live, 2026-11-30: real answers going missing despite the
+    # source genuinely being in the library, traced to this searching only
+    # one phrasing — the LLM-formed search_query. Also embedding the
+    # practitioner's raw question (one extra string in the same batched
+    # Embedder call, no new LLM reasoning call) searches a second angle
+    # instead of trusting one paraphrase to find everything, the same fix
+    # applied to seed_search.seed() for the deep_research path.
+    raw_text = f"{patient.as_query_text()}\n\nQuestion: {question}"
+    query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([query_text, raw_text])
+    k = top_k or cfg.traversal_seed_top_k
+    rows = search(query_embedding, top_k=k, min_grade=min_grade,
                  accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+    raw_rows = search(raw_embedding, top_k=k, min_grade=min_grade,
+                      accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+    seen_ids: set[str] = set()
+    merged_rows = []
+    for r in (*rows, *raw_rows):
+        if r["id"] in seen_ids:
+            continue
+        seen_ids.add(r["id"])
+        merged_rows.append(r)
     accumulated = [
         {
             "id": r["id"], "text": r["text"], "document_title": r["document_title"],
             "document_id": r["document_id"], "grade": r["grade"],
             "page_start": r["page_start"], "page_end": r["page_end"],
         }
-        for r in rows
+        for r in merged_rows
     ]
     # Grade no longer filters these results (pgvector_store.search()) —
     # it orders them instead, so a higher-trust source lists (and gets

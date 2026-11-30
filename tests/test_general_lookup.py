@@ -23,18 +23,22 @@ class GeneralLookupTests(unittest.TestCase):
                                {"input_tokens": 10, "output_tokens": 5})) as mocked_form_query, \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=[]) as mocked_search:
-            mocked_get_client.return_value.embed.return_value = [[0.1, 0.2, 0.3]]
+            # Two embeddings now (formed query + raw question), batched in
+            # one embed() call — see lookup()'s "Found live, 2026-11-30" note.
+            mocked_get_client.return_value.embed.return_value = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
 
             result = general_lookup.lookup("data for athletes", _patient(), min_grade=1)
 
         mocked_form_query.assert_called_once()
         called_question = mocked_form_query.call_args[0][0]
         self.assertEqual(called_question, "data for athletes")
-        # The formed query, not the raw question, is what gets embedded.
-        embed_input = mocked_get_client.return_value.embed.call_args[0][0][0]
-        self.assertIn("athletic performance sports medicine data", embed_input)
+        # The formed query AND the raw question both get embedded, in one batch.
+        embed_inputs = mocked_get_client.return_value.embed.call_args[0][0]
+        self.assertIn("athletic performance sports medicine data", embed_inputs[0])
+        self.assertIn("data for athletes", embed_inputs[1])
         self.assertEqual(result.usage, {"input_tokens": 10, "output_tokens": 5})
-        mocked_search.assert_called_once()
+        # Searched once per embedding (formed query + raw question).
+        self.assertEqual(mocked_search.call_count, 2)
 
     def test_accumulated_results_sorted_by_grade_descending(self):
         rows = [
@@ -47,11 +51,36 @@ class GeneralLookupTests(unittest.TestCase):
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=rows):
-            mocked_get_client.return_value.embed.return_value = [[0.1]]
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
 
         self.assertEqual([c["grade"] for c in result.accumulated], [9, 3])
+
+    def test_raw_question_results_merged_and_deduped(self):
+        """The second (raw-question) search can surface rows the formed-
+        query search missed, and duplicates (same id from both searches)
+        must not appear twice."""
+        query_rows = [
+            {"id": "a", "text": "a", "document_title": "D1", "document_id": "d1",
+             "grade": 5, "page_start": 1, "page_end": 1},
+        ]
+        raw_rows = [
+            {"id": "a", "text": "a", "document_title": "D1", "document_id": "d1",
+             "grade": 5, "page_start": 1, "page_end": 1},
+            {"id": "b", "text": "b", "document_title": "D2", "document_id": "d2",
+             "grade": 7, "page_start": 1, "page_end": 1},
+        ]
+        with patch("app.retrieval.general_lookup.form_search_query",
+                  return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+            patch("app.retrieval.general_lookup.search", side_effect=[query_rows, raw_rows]):
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
+
+            result = general_lookup.lookup("q", _patient(), min_grade=1)
+
+        self.assertEqual({c["id"] for c in result.accumulated}, {"a", "b"})
+        self.assertEqual(len(result.accumulated), 2)
 
 
 if __name__ == "__main__":

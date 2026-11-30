@@ -91,12 +91,22 @@ def seed(question: str, patient: PatientContext, min_grade: int,
     accessible_private_ids = accessible_private_ids or set()
     search_query, usage = form_search_query(question, patient)
 
-    embedding = get_client(Role.EMBEDDER).embed([search_query])[0]
-    vector_hits = store.seed_chunks_by_vector(embedding, top_k)
+    # Found live, 2026-11-30: real answers going missing despite the
+    # source genuinely being in the library, traced to this searching
+    # only one phrasing — the LLM-formed search_query. A single paraphrase
+    # can drift from how the source material actually words things, with
+    # no retry if it misses. Embedding the practitioner's own raw question
+    # too (one extra string in the same batched Embedder call, no new LLM
+    # reasoning call) searches a second angle instead of trusting one
+    # phrasing to find everything, the way a careful search would retry
+    # with different wording before concluding nothing exists.
+    query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([search_query, question])
+    vector_hits = store.seed_chunks_by_vector(query_embedding, top_k)
+    raw_vector_hits = store.seed_chunks_by_vector(raw_embedding, top_k)
     fulltext_hits = store.seed_chunks_by_fulltext(search_query, top_k)
 
     records: dict[str, dict] = {}
-    for hit in (*vector_hits, *fulltext_hits):
+    for hit in (*vector_hits, *raw_vector_hits, *fulltext_hits):
         records.setdefault(hit["id"], hit)
     # A private chunk (specs/v6.9/01) this practitioner has no grant for
     # never becomes a seed in the first place — a real access-control

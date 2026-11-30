@@ -100,6 +100,14 @@ separately below):
    `discover`, not `seed_search`, because it's materially richer than a
    plain seed.
 
+   `seed_search.seed()` itself (shared by both deep_research and
+   general_lookup) embeds **both** the LLM-formed `search_query` and the
+   practitioner's raw `question` text, batched into one
+   `Role.EMBEDDER.embed()` call, then runs `store.seed_chunks_by_vector()`
+   against both embeddings and merges with the existing fulltext hits
+   (dedup by chunk id) — same "search a second angle before giving up"
+   fix as general_lookup's, below.
+
 2. **Stage 2 — `GraphTraversalRetriever.retrieve_streaming()`**: the
    original hop-by-hop traversal, unchanged, just starting from stage
    1's diverse frontier and budgeted for fewer additional hops
@@ -134,19 +142,28 @@ separately below):
    chunks.
 
 **`general_lookup`** (`app/retrieval/general_lookup.py`'s `lookup()`) —
-one fast pgvector call, no graph traversal, no Neo4j round-trip. As of a
-recent fix, it also calls `seed_search.form_search_query()` first before
-embedding — previously it embedded the raw question directly, which for
-a short/vague question ("data for athletes") returned completely
-unrelated chunks because a 3-4 word query has too little to lock onto in
-embedding space. It now pays the same one cheap `Role.ANSWER_ENGINE`
-call deep_research's seed stage already pays, then embeds
-`f"{patient.as_query_text()}\n\nQuestion: {search_query}"` and does a
-single `pgvector_store.search()`. It returns a `TraversalResult` shaped
-identically to the deep_research path (`depth_reached=0,
-stopped_reason="general_lookup"`, empty `path_log`) so every downstream
-consumer (Reasoner, Checker, the SSE result builder) handles it with no
-special-casing.
+one fast pgvector call, no graph traversal, no Neo4j round-trip. It
+calls `seed_search.form_search_query()` first before embedding —
+embedding the raw question directly previously returned completely
+unrelated chunks for a short/vague question ("data for athletes")
+because a 3-4 word query has too little to lock onto in embedding space.
+It pays the same one cheap `Role.ANSWER_ENGINE` call deep_research's
+seed stage already pays, then searches **two embeddings, not one**:
+`f"{patient.as_query_text()}\n\nQuestion: {search_query}"` (the formed
+query) and `f"{patient.as_query_text()}\n\nQuestion: {question}"` (the
+practitioner's raw wording), batched into a single `Role.EMBEDDER.embed()`
+call. Each gets its own `pgvector_store.search()`, and the two result
+sets are merged, deduped by chunk id. This exists because a single
+LLM-formed paraphrase can itself drift from how the source material is
+actually worded — found live, 2026-11-30: real answers going missing
+despite the source genuinely being in the library, with no second
+attempt from a different angle before the pipeline gave up. Costs one
+extra string in the already-batched embed call and one extra (cheap,
+no-ANN-index) pgvector query — no new LLM reasoning call. It returns a
+`TraversalResult` shaped identically to the deep_research path
+(`depth_reached=0, stopped_reason="general_lookup"`, empty `path_log`)
+so every downstream consumer (Reasoner, Checker, the SSE result builder)
+handles it with no special-casing.
 
 ### The Reasoner
 

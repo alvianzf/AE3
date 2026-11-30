@@ -1,5 +1,30 @@
 # Specs changelog
 
+## 2026-11-30 — retrieval: search two angles (formed query + raw question), not one
+
+Reported by the user: real answers were coming back bad or incomplete even
+when the source material genuinely existed in the library — "sometimes you
+don't infer, think, or reason enough." Traced to every retrieval path being
+single-shot: one LLM call forms one paraphrase of the question, one
+embedding gets searched once, and whatever comes back is final — no retry,
+no second phrasing, no broadening if that one paraphrase happened to drift
+from how the source material is actually worded. `general_lookup.lookup()`
+makes this worse because `pgvector_store.search()` has no similarity floor
+— a bad query doesn't fail loudly, it just quietly returns irrelevant
+chunks that get handed to the Reasoner as "the context."
+
+Fixed in `app/retrieval/seed_search.py`'s `seed()` (used by deep_research's
+`two_stage_discover()`) and `app/retrieval/general_lookup.py`'s `lookup()`:
+both now embed the LLM-formed `search_query` **and** the practitioner's raw
+question text in one batched `Role.EMBEDDER.embed()` call, search both
+embeddings, and merge the hit sets (dedup by chunk id) — a second angle of
+search before concluding nothing exists, the way a careful search would
+retry with different wording rather than trust one phrasing. No new LLM
+reasoning call; just one extra string in an already-batched embed call and
+one extra cheap vector query per path. Touches `specs/retrieval-and-consult.md`.
+Tests: `tests/test_general_lookup.py` gained a merge/dedup case; both
+existing cases updated for the now-batched two-embedding call.
+
 ## 2026-11-30 — specs reorganized: v1–v16 version folders → flat domain files
 
 `specs/` was 16 version folders (`v1/` through `v16/`, plus a `v4.1`/`v4.2`/
