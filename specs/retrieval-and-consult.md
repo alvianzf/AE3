@@ -198,6 +198,18 @@ path (`depth_reached=0, stopped_reason="general_lookup"`, empty
 `path_log`) so every downstream consumer (Reasoner, Checker, the SSE
 result builder) handles it with no special-casing.
 
+**Recall regression check:** `scripts/recall_eval.py` is a standalone
+script (not a pytest suite — needs a real Postgres with real
+embeddings, which local dev's broken pgvector install doesn't have), a
+small durable set of (question, expected real document) pairs run
+against `general_lookup.lookup()`. Found live, 2026-11-30: every recall
+fix above this point was verified by hand, one question at a time,
+against production, with nothing to catch a future change quietly
+reintroducing a recall gap. Run it with
+`PYTHONPATH=. python scripts/recall_eval.py` against a real environment
+(production, via the disposable-script-over-SSH pattern, or a staging
+DB); exits 1 if any case's expected document never surfaces.
+
 ### The Reasoner
 
 `app/reasoning/reasoner.py`'s `REASONER_SYSTEM` is the prompt behind

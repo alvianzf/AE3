@@ -14,6 +14,7 @@ import logging
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..graph import store
@@ -562,6 +563,30 @@ def strip_repeated_boilerplate(pages: list[tuple[int | None, str]]) -> list[tupl
     return cleaned
 
 
+def chunk_embedding_text(filename: str, chunk_text: str) -> str:
+    """What actually gets embedded for a chunk — NOT what gets stored as
+    its `text` (every call site keeps storing the plain chunk text; only
+    the string handed to the Embedder changes).
+
+    Found live, 2026-11-30, researching recall gaps: a chunk embedded
+    alone has no idea what document it's from — "the levels were within
+    normal range" is nearly unfindable for a query naming the actual test
+    if the chunk itself never repeats that term. This is a cheap version
+    of Anthropic's own published "Contextual Retrieval" technique
+    (prepending context before embedding, not before display): the
+    source filename, cleaned into a readable phrase, costs nothing to add
+    (known before a single LLM call runs) and gives every chunk's
+    embedding at least the document's own subject matter to anchor on. A
+    full LLM-written per-chunk context blurb (what Anthropic's own
+    writeup actually does) would anchor better still, but costs one more
+    LLM call per chunk across the whole library — not done here; this is
+    the zero-cost version. Only affects embedding — only applies to a
+    document ingested (or re-ingested) after this function existed, since
+    an embedding is computed once and stored, not recomputed per query."""
+    stem = " ".join(Path(filename).stem.replace("_", " ").replace("-", " ").split())
+    return f"{stem}\n\n{chunk_text}" if stem else chunk_text
+
+
 def ingest(*, text: str, filename: str, kind: str, origin: str,
           pages: list[tuple[int | None, str]] | None = None,
           original: tuple | None = None) -> dict:
@@ -594,7 +619,8 @@ def ingest(*, text: str, filename: str, kind: str, origin: str,
         passages = store.chunk_pages(strip_repeated_boilerplate(pages) if pages else [(None, text)])
         if not passages:
             raise ValueError("Source produced no passages after chunking.")
-        embeddings = get_client(Role.EMBEDDER).embed([p["text"] for p in passages])
+        embeddings = get_client(Role.EMBEDDER).embed(
+            [chunk_embedding_text(filename, p["text"]) for p in passages])
         chunk_embed_elapsed = time.monotonic() - t0
 
         card = card_future.result()

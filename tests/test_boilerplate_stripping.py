@@ -1,7 +1,7 @@
 import unittest
 
 from app.graph import store
-from app.ingestion.pipeline import strip_repeated_boilerplate
+from app.ingestion.pipeline import chunk_embedding_text, strip_repeated_boilerplate
 
 
 class StripRepeatedBoilerplateTests(unittest.TestCase):
@@ -61,6 +61,31 @@ class StripRepeatedBoilerplateTests(unittest.TestCase):
         self.assertIn(boilerplate, raw_text)
         for i in range(6):
             self.assertIn(f"Real clinical content for slide number {i}.", cleaned_text)
+
+
+class ChunkEmbeddingTextTests(unittest.TestCase):
+    """Found live, 2026-11-30, researching recall gaps: a chunk embedded
+    alone has no idea what document/test it's about ("levels were within
+    normal range" is nearly unfindable for a query naming the actual
+    test). chunk_embedding_text() gives the Embedder a cheap, zero-LLM-
+    call anchor (the source filename, cleaned into a readable phrase) —
+    the stored chunk text itself must stay untouched; only what's handed
+    to the Embedder changes."""
+
+    def test_prepends_cleaned_filename_to_embedding_text(self):
+        result = chunk_embedding_text("DUTCH_HPA_Axis_Slides.pdf", "Cortisol was elevated.")
+        self.assertIn("DUTCH HPA Axis Slides", result)
+        self.assertIn("Cortisol was elevated.", result)
+
+    def test_strips_extension_and_normalizes_separators(self):
+        result = chunk_embedding_text("blood-chemistry_lecture-1.pdf", "x")
+        self.assertIn("blood chemistry lecture 1", result)
+        self.assertNotIn(".pdf", result)
+        self.assertNotIn("_", result)
+        self.assertNotIn("-", result)
+
+    def test_empty_filename_stem_falls_back_to_plain_text(self):
+        self.assertEqual(chunk_embedding_text("", "plain text"), "plain text")
 
 
 if __name__ == "__main__":

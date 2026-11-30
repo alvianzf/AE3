@@ -583,7 +583,8 @@ def _run_ingest(
         # routes away), not a bare unhandled 500.
         on_progress("embedding")
         try:
-            embeddings = get_llm_client(LLMRole.EMBEDDER).embed([p["text"] for p in passages])
+            embeddings = get_llm_client(LLMRole.EMBEDDER).embed(
+                [ingestion_pipeline.chunk_embedding_text(filename, p["text"]) for p in passages])
         except openai.APIError as exc:
             raise HTTPException(
                 502, "The AI service is temporarily unavailable. Try again shortly."
@@ -3188,10 +3189,11 @@ def _ingest_questionnaire_response(
     try:
         chunks = store.chunk_pages([(None, text)])
         texts = [c["text"] for c in chunks]
-        embeddings = get_llm_client(LLMRole.EMBEDDER).embed(texts)
+        doc_title = f"Questionnaire: {questionnaire['title']}"
+        embeddings = get_llm_client(LLMRole.EMBEDDER).embed(
+            [f"{doc_title}\n\n{t}" for t in texts])
         vault.save_client_document_chunks(
-            practitioner_id, client_id, str(uuid.uuid4()),
-            f"Questionnaire: {questionnaire['title']}",
+            practitioner_id, client_id, str(uuid.uuid4()), doc_title,
             [{"text": t, "embedding": e} for t, e in zip(texts, embeddings)],
         )
     except Exception as exc:
@@ -4801,7 +4803,8 @@ def _save_uploaded_file(
         try:
             chunks = store.chunk_pages(ingestion_pipeline.strip_repeated_boilerplate(pages))
             texts = [c["text"] for c in chunks]
-            embeddings = get_llm_client(LLMRole.EMBEDDER).embed(texts)
+            embeddings = get_llm_client(LLMRole.EMBEDDER).embed(
+                [ingestion_pipeline.chunk_embedding_text(filename, t) for t in texts])
             vault.save_client_document_chunks(
                 practitioner_id, client_id, saved_row["id"], filename,
                 [{"text": t, "embedding": e} for t, e in zip(texts, embeddings)],

@@ -1,5 +1,37 @@
 # Specs changelog
 
+## 2026-11-30 — Contextual chunk embeddings + recall regression eval (third follow-up)
+
+Closed out the remaining two items from the research pass below:
+
+- **Contextual chunk embeddings.** New `ingestion_pipeline.
+  chunk_embedding_text(filename, chunk_text)` prepends the source's
+  cleaned filename to what's handed to `Role.EMBEDDER` — never to what's
+  stored as the chunk's `text` (display/citation stays untouched). Found
+  live: a chunk embedded alone has no idea what document it's from —
+  "the levels were within normal range" is nearly unfindable for a query
+  naming the actual test if the chunk itself never repeats that term.
+  Zero-cost version of Anthropic's own published "Contextual Retrieval"
+  technique (a full LLM-written per-chunk context blurb would anchor
+  better still, but costs one more LLM call per chunk across the whole
+  library — not done). Wired into both chunking pipelines
+  (`ingestion/pipeline.py`'s `ingest()`, `main.py`'s `_run_ingest()`)
+  plus per-client vault document and questionnaire-response embedding.
+  Only affects a chunk's embedding at the moment it's computed — an
+  already-ingested document needs re-ingesting to benefit; nothing
+  recomputes an embedding after the fact, so this pass's fix only helps
+  future ingests until/unless the existing library is deliberately
+  re-ingested (a real cost/time decision, left to the user — not done
+  automatically here).
+- **Recall regression eval.** New `scripts/recall_eval.py` — a durable
+  set of 12 (question, expected real document) pairs, grounded in
+  titles from the live library's own catalogue, run against
+  `general_lookup.lookup()`. 12/12 passed against production the day
+  this was written, confirming this pass's fixes (and the prior two RAG
+  follow-ups) work together, not just individually. See
+  specs/retrieval-and-consult.md's general_lookup section for how to run
+  it.
+
 ## 2026-11-30 — RAG accuracy/recall/reasoning research pass (second follow-up)
 
 Researched further ways to make RAG answers more accurate, reason rather
