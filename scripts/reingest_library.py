@@ -109,12 +109,20 @@ def main() -> int:
     parser.add_argument("--min-grade", type=int, default=1)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--document-id", action="append", default=[], dest="document_ids")
+    parser.add_argument(
+        "--progress-file", default="",
+        help="Append one line per finished document here, flushed immediately — "
+             "written independently of stdout so progress is checkable with a "
+             "plain `cat`/`tail` even if whatever launched this process (an SSH "
+             "session, a backgrounded shell) never delivers its stdout back.")
     args = parser.parse_args()
 
     ids = args.document_ids or [c["id"] for c in store.catalogue(args.min_grade)]
     if args.limit:
         ids = ids[:args.limit]
     docs = [d for d in (store.get_document(i) for i in ids) if d]
+
+    progress = open(args.progress_file, "a") if args.progress_file else None
 
     results = []
     for i, doc in enumerate(docs, 1):
@@ -124,12 +132,20 @@ def main() -> int:
         except Exception as exc:
             result = f"FAIL  {doc['title']!r} — {exc!r}"
         results.append(result)
-        print(f"[{i}/{len(docs)}] ({time.monotonic() - t0:.1f}s) {result}", flush=True)
+        line = f"[{i}/{len(docs)}] ({time.monotonic() - t0:.1f}s) {result}"
+        print(line, flush=True)
+        if progress:
+            progress.write(line + "\n")
+            progress.flush()
 
     ok = sum(1 for r in results if r.startswith("OK"))
     skip = sum(1 for r in results if r.startswith("SKIP"))
     fail = sum(1 for r in results if r.startswith("FAIL"))
-    print(f"\n{ok} ok, {skip} skipped, {fail} failed, {len(docs)} total")
+    summary = f"\n{ok} ok, {skip} skipped, {fail} failed, {len(docs)} total"
+    print(summary)
+    if progress:
+        progress.write(summary + "\n")
+        progress.close()
     return 1 if fail else 0
 
 

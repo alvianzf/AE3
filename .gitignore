@@ -11,3 +11,13 @@ web/node_modules/
 .claude/worktrees/
 .DS_Store
 vps
+
+# Session scratch output — one-off probe/log files, never meant to be
+# committed (found still cluttering `git status --short` every run
+# this session; the `_vp_` prefix matches this session's own scratch
+# naming convention under web/, not a real app source pattern).
+_to_delete/
+*.local-run.log
+frontend-local.log
+mock-llm.log
+web/_vp_*.mjs
