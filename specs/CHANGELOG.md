@@ -1,5 +1,28 @@
 # Specs changelog
 
+## 2026-11-30 — Checker: stop flagging meta-commentary as "unsupported"
+
+Found live while benchmarking the app's live RAG answer against plain Claude
+on the same functional-medicine question (same prompt, one with retrieval,
+one without): the Checker flagged 5 of 15 sentences "unsupported," but none
+of the 5 were clinical claims — they were the Reasoner describing the
+evidence itself ("nothing in this library states X," "these sources agree
+on every point," "the library doesn't contain dosing details"). Those are
+true by construction whenever the writer actually looked at the evidence
+given; they can't be a hallucinated clinical claim, so bundling them into
+the same "unsupported" bucket as an actual invented fact made every honest
+hedge about sparse library coverage look like a fabrication.
+
+Fixed in `app/reasoning/llm_checker.py`: `CHECK_SCHEMA`/`CHECK_SYSTEM` now
+ask for a `meta_commentary` boolean per sentence alongside the existing
+`supporting_evidence_indices`; `check()`'s grounding logic treats
+`meta_commentary: true` as supported regardless of evidence indices. A
+response that omits the field defaults to non-meta (fails closed, same as
+before). Touches `specs/retrieval-and-consult.md`. New test file
+`tests/test_llm_checker.py` (3 cases): a meta sentence passes with no
+evidence; a real clinical claim with no evidence still fails; a response
+missing the new field still fails closed.
+
 ## 2026-11-30 — retrieval: search two angles (formed query + raw question), not one
 
 Reported by the user: real answers were coming back bad or incomplete even

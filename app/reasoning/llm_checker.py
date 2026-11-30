@@ -32,6 +32,13 @@ CHECK_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "sentence_index": {"type": "integer", "description": "The sentence's [N] index, verbatim."},
+                    "meta_commentary": {
+                        "type": "boolean",
+                        "description": "True if this sentence describes the evidence itself — what it "
+                                       "does or doesn't cover, whether sources agree, that something "
+                                       "wasn't found — rather than stating a clinical fact. False for "
+                                       "every sentence that makes an actual clinical/factual claim.",
+                    },
                     "supporting_evidence_indices": {
                         "type": "array",
                         "items": {"type": "integer"},
@@ -39,10 +46,12 @@ CHECK_SCHEMA = {
                                        "stated facts, combined, ground this sentence — one index if a "
                                        "single passage states the whole claim, several if it takes more "
                                        "than one passage's facts together to ground it. Empty if nothing "
-                                       "in the evidence grounds it, even combined.",
+                                       "in the evidence grounds it, even combined. Also empty when "
+                                       "meta_commentary is true — a true/false statement about the "
+                                       "evidence as a whole isn't tied to any one passage.",
                     },
                 },
-                "required": ["sentence_index", "supporting_evidence_indices"],
+                "required": ["sentence_index", "meta_commentary", "supporting_evidence_indices"],
                 "additionalProperties": False,
             },
         },
@@ -54,9 +63,23 @@ CHECK_SCHEMA = {
 CHECK_SYSTEM = (
     "You are a fact-checker for a clinical answer. You are given numbered "
     "evidence passages and numbered answer sentences.\n\n"
-    "For each sentence, decide whether it is actually grounded in the "
-    "evidence — not whether it is phrased exactly as the evidence phrases "
-    "it. A sentence is grounded if:\n"
+    "First decide whether a sentence is actually a clinical claim at all, "
+    "or meta-commentary describing the evidence itself — e.g. 'nothing in "
+    "this library addresses X', 'the two sources agree on this point', "
+    "'the guide doesn't cover dosing', 'this comes from a single, "
+    "low-trust source'. That second kind makes no claim a patient's care "
+    "could be wrong about; it's the writer describing what it did or "
+    "didn't find, and is true by construction whenever the writer "
+    "actually looked at the evidence given. Mark `meta_commentary: true` "
+    "for those and leave `supporting_evidence_indices` empty — don't fail "
+    "a sentence for 'not being grounded' when it's a statement *about* "
+    "the evidence, not a statement built *from* it. Set "
+    "`meta_commentary: false` for everything else, including every "
+    "sentence that states, implies, or recommends an actual clinical "
+    "fact, value, mechanism, or action — those still need checking below.\n\n"
+    "For each non-meta sentence, decide whether it is actually grounded in "
+    "the evidence — not whether it is phrased exactly as the evidence "
+    "phrases it. A sentence is grounded if:\n"
     "- a single passage states its claim directly, or\n"
     "- combining the facts stated across two or more passages establishes "
     "it (e.g. one passage gives a value, another states what that value "
@@ -187,13 +210,22 @@ def check(question: str, reasoned: ReasonedAnswer, patient_context_text: str) ->
 
     result, usage = get_client(Role.CHECKER).chat_json(
         CHECK_SYSTEM, prompt, CHECK_SCHEMA, max_tokens=20_000, extra_body=NO_THINKING)
-    # supported = at least one real evidence index was given — a claim can
-    # be grounded by combining facts across several passages (or a
-    # reasonable inference drawn from them), not only by one single
-    # passage stating it verbatim; see CHECK_SYSTEM. Still fails closed:
-    # an index out of range, or an empty list, means not grounded.
+    # supported = either meta_commentary (a statement *about* the
+    # evidence — "nothing here addresses X", "these sources agree" — is
+    # true by construction whenever the writer actually looked at the
+    # evidence given, not a claim that could be hallucinated; see
+    # CHECK_SYSTEM) or at least one real evidence index was given — a
+    # claim can be grounded by combining facts across several passages
+    # (or a reasonable inference drawn from them), not only by one single
+    # passage stating it verbatim. Still fails closed otherwise: an index
+    # out of range, or an empty list on a non-meta sentence, means not
+    # grounded. Found live, 2026-11-30: meta-commentary sentences (which
+    # the Reasoner writes often, especially when hedging about sparse
+    # library coverage) were being flagged "unsupported" and bundled in
+    # with actual hallucinated clinical claims — same bucket, very
+    # different risk, and it made every hedge look like a fabrication.
     by_index = {
-        j["sentence_index"]: any(
+        j["sentence_index"]: j.get("meta_commentary", False) or any(
             0 <= idx < len(evidence_texts) for idx in j.get("supporting_evidence_indices", [])
         )
         for j in result["judgments"]

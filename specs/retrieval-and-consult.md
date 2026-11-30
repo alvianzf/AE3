@@ -227,6 +227,21 @@ fails a sentence closed (treats it as unsupported) if the model drops it
 from the response, cites an out-of-range evidence index, or gives an
 empty evidence list.
 
+Each judgment also carries a `meta_commentary` flag — true for a
+sentence that describes the evidence itself ("nothing in this library
+addresses X," "these sources agree on every point," "this comes from a
+single low-trust source") rather than stating a clinical fact. Those
+pass regardless of `supporting_evidence_indices` (which is expected to
+be empty for them) — a statement *about* the evidence can't be a
+hallucinated clinical claim, so it shouldn't share a verdict bucket with
+one. Found live, 2026-11-30, benchmarking the app's answer against plain
+Claude on the same question: the Reasoner hedges in this style often,
+especially over sparse library coverage, and every one of those hedges
+was being flagged "unsupported" right alongside any real hallucinated
+claim — same risk bucket for two very different things. A response that
+omits the flag (an older cached response, a model ignoring the schema
+hint) defaults to non-meta and still fails closed.
+
 In the normal (non-turbo) flow (`main.py`'s `me_consult` stream): if the
 verdict is `"weak"` (any unsupported sentences), there is **one bounded
 retry** — `reasoner.answer()` is called again with the unsupported
