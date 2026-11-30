@@ -134,6 +134,27 @@ separately below):
    `retrieve_streaming()`, so the gap is closed at the one choke point
    both seeding paths pass through, not patched separately in each.
 
+   **That one Cypher call (`store.fetch_hop_neighbors()`) was a full
+   graph scan, not an index lookup.** Found live, 2026-11-30, profiling
+   this query directly on production: `MATCH (n {id: fid})-[r]-(neighbor)`
+   has no label on `n` — Chunk, Entity, and Document all have a `UNIQUE`
+   constraint (hence an index) on `.id`, but Neo4j's planner can't use a
+   per-label index for an unlabeled pattern, so it fell back to
+   `AllNodesScan`: 388,115 db hits (the *entire* graph) per frontier id,
+   confirmed via `PROFILE`. Labeling it `MATCH (n:Chunk|Entity {id: fid})`
+   — the only two labels a frontier id is ever drawn from (seed_chunk_ids/
+   seed_entity_ids, or this same function's own prior results) — let the
+   planner use `NodeUniqueIndexSeek` instead: 15 db hits for the same
+   query, same result cardinality (confirmed identical row counts before
+   and after). Measured live: ~200ms-1.1s warm per hop call dropped to
+   ~4-7ms — a hop that used to cost more than the LLM judgment call
+   itself now costs a rounding error next to it. This was the actual
+   bottleneck in deep_research, not pgvector (which the audit above
+   found was already fine) — Neo4j has no "small corpus" excuse the way
+   an un-indexed vector scan does; an unlabeled match scans the whole
+   graph regardless of size, and gets *worse*, not better, as the
+   library grows.
+
    Each hop: fetch unvisited
    neighbors of the current frontier (one Cypher call), batch them into
    one LLM relevance judgment against the original question + patient

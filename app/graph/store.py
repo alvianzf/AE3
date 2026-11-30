@@ -1333,7 +1333,7 @@ def fetch_hop_neighbors(frontier_ids: list[str], visited_ids: set[str],
         recs = s.run(
             """
             UNWIND $frontier_ids AS fid
-            MATCH (n {id: fid})-[r]-(neighbor)
+            MATCH (n:Chunk|Entity {id: fid})-[r]-(neighbor)
             WHERE NOT neighbor.id IN $visited_ids AND neighbor.id IS NOT NULL
             WITH DISTINCT neighbor, type(r) AS via, labels(neighbor) AS labs
             OPTIONAL MATCH (doc:Document)-[:HAS_CHUNK]->(neighbor)

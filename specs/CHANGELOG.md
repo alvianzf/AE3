@@ -1,5 +1,37 @@
 # Specs changelog
 
+## 2026-11-30 — deep_research's real bottleneck: an unindexed full graph scan on every hop
+
+The biggest finding of this session's speed/accuracy audit. Profiled
+`store.fetch_hop_neighbors()`'s Cypher directly on production
+(`PROFILE ...`): `MATCH (n {id: fid})-[r]-(neighbor)` has no label on
+`n`, so Neo4j's planner can't use the existing per-label `UNIQUE`
+constraint/index on `.id` (Chunk, Entity, and Document each have one)
+— it fell back to `AllNodesScan`, scanning the entire graph (388,115
+db hits) *per frontier id*, every single hop.
+
+Fixed by labeling the pattern: `MATCH (n:Chunk|Entity {id: fid})` — the
+only two labels a frontier id is ever drawn from. The planner now uses
+`NodeUniqueIndexSeek`: 15 db hits for the identical query, identical
+row counts confirmed before/after. Measured live: per-hop latency went
+from ~200ms-1.1s (warm) to ~4-7ms — 30-200x. This dwarfs every other
+latency finding in this audit combined (pgvector's ~40ms, the general_
+lookup parallelization's ~80ms saved) — this was deep_research's real
+cost center, not the LLM judgment calls it was easy to assume were the
+bottleneck. Unlike the pgvector case, there's no "library's small
+enough today" excuse here either: an unlabeled match scans the whole
+graph regardless of corpus size, and only gets worse as the library
+grows — this wasn't a thing to defer, it was already costing real time
+today.
+
+No test coverage change: `tests/test_traversal.py` mocks
+`fetch_hop_neighbors` entirely (never exercises the real Cypher), and
+there's no local store/graph integration test file to update. Verified
+directly against production's real Neo4j instead — `PROFILE` for the
+query-plan change, then direct timing for the latency numbers. Full
+local suite: 107/107 (unaffected, since it's all mocked at this
+boundary).
+
 ## 2026-11-30 — general_lookup speed: parallel searches, provably-safe rerank skip
 
 Two free latency wins identified from the speed/accuracy audit below,
