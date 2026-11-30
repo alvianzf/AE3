@@ -8,6 +8,8 @@ there (mirrored at ingest time, not looked up from Neo4j).
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
@@ -138,21 +140,34 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     raw_text = f"{patient.as_query_text()}\n\nQuestion: {question}"
     query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([query_text, raw_text])
     k = top_k or cfg.traversal_seed_top_k
-    rows = search(query_embedding, top_k=k, min_grade=min_grade,
-                 accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
-    raw_rows = search(raw_embedding, top_k=k, min_grade=min_grade,
-                      accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
-    # Found live, 2026-11-30: this path was pure embedding similarity —
-    # an exact term a semantic embedding doesn't lock onto precisely (a
-    # drug name, a lab code, an acronym) could be missed entirely.
-    # Keyword search on the formed query (same text seed_search.seed()'s
-    # own fulltext hit uses) alongside the two vector searches above,
-    # merged the same way — this is the fast path's version of the
-    # vector+fulltext hybrid seed_search.seed() already does for
-    # deep_research.
-    fulltext_rows = search_fulltext(search_query, top_k=k, min_grade=min_grade,
-                                    accessible_private_ids=accessible_private_ids,
-                                    folder=folder, topic=topic)
+    # Found live, 2026-11-30: these three searches are fully independent
+    # (two different embeddings, one keyword query, no data dependency
+    # between them) but ran one after another — ~40ms each per a live
+    # latency check on production, so sequentially this step alone cost
+    # ~3x longer than it needed to. Run concurrently instead, same
+    # ThreadPoolExecutor pattern ingestion's per-passage graph extraction
+    # already uses for the same reason.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        rows_future = pool.submit(
+            search, query_embedding, top_k=k, min_grade=min_grade,
+            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+        raw_rows_future = pool.submit(
+            search, raw_embedding, top_k=k, min_grade=min_grade,
+            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+        # Found live, 2026-11-30: this path was pure embedding similarity —
+        # an exact term a semantic embedding doesn't lock onto precisely (a
+        # drug name, a lab code, an acronym) could be missed entirely.
+        # Keyword search on the formed query (same text seed_search.seed()'s
+        # own fulltext hit uses) alongside the two vector searches above,
+        # merged the same way — this is the fast path's version of the
+        # vector+fulltext hybrid seed_search.seed() already does for
+        # deep_research.
+        fulltext_rows_future = pool.submit(
+            search_fulltext, search_query, top_k=k, min_grade=min_grade,
+            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+        rows = rows_future.result()
+        raw_rows = raw_rows_future.result()
+        fulltext_rows = fulltext_rows_future.result()
     seen_ids: set[str] = set()
     merged_rows = []
     for r in (*rows, *raw_rows, *fulltext_rows):
@@ -177,9 +192,21 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # just the ones that happened to rank highest on raw similarity.
     # Falls back to the unfiltered pool if reranking would drop
     # everything (rerank()'s own docstring has the full reasoning).
-    reranked, rerank_usage = rerank(question, patient, accumulated)
-    if reranked:
-        accumulated = reranked
+    #
+    # Skipped entirely when there's at most one candidate — not a vague
+    # "pool is small enough" guess (a vague question returning few,
+    # low-quality matches is exactly where a bad match matters most, so
+    # that would undermine the whole point of reranking), but a
+    # provably-safe no-op: with <=1 candidate, the fallback-if-empty
+    # rule just above means the verdict can never change the outcome
+    # either way — relevant keeps it, irrelevant falls back to keeping
+    # it too, since dropping the only candidate would empty everything.
+    if len(accumulated) > 1:
+        reranked, rerank_usage = rerank(question, patient, accumulated)
+        if reranked:
+            accumulated = reranked
+    else:
+        rerank_usage = {"input_tokens": 0, "output_tokens": 0}
     query_usage = {
         "input_tokens": query_usage["input_tokens"] + rerank_usage["input_tokens"],
         "output_tokens": query_usage["output_tokens"] + rerank_usage["output_tokens"],

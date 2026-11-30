@@ -195,7 +195,13 @@ text)) STORED` column with a GIN index (`pgvector_store.ensure_schema()`)
 corpus, no ANN index yet" reasoning as the vector column. Costs one
 extra string in the already-batched embed call, one extra (cheap,
 no-ANN-index) pgvector vector query, and one GIN-indexed fulltext
-query — no new LLM reasoning call.
+query — no new LLM reasoning call. The three searches run concurrently
+(`ThreadPoolExecutor(max_workers=3)`, same pattern ingestion's per-passage
+graph extraction already uses) — found live, 2026-11-30: they're fully
+independent (two different embeddings, one keyword query, no data
+dependency between them) but ran one after another, costing roughly 3x
+one search's own latency (~40ms each against production, per
+`pgvector_store.search()`'s own docstring) for no reason.
 
 The merged result is then capped to `cfg.traversal_max_chunks_per_document_final`
 chunks per document, **on the merge's own relevance order** (the rank
@@ -231,6 +237,17 @@ hop (unlike deep_research's iterative pruning across hops) — if it
 would drop every candidate (a wrong or over-strict verdict, or the call
 failing outright), `lookup()` falls back to the unfiltered pool rather
 than trusting one unrecoverable judgment to empty the whole result.
+
+Skipped entirely — no LLM call at all — when there's at most one
+candidate in the merged pool. Not a "pool is small enough" heuristic
+(a vague question returning few, low-quality matches is exactly where
+a bad match matters most, so skipping reranking broadly for small pools
+would undermine the whole point of adding it) but a provably-safe
+no-op: with <=1 candidate, the fallback-if-empty rule above means the
+verdict could never change the outcome either way — judged relevant,
+it's kept; judged irrelevant, the fallback keeps it anyway, since
+dropping the only candidate would empty everything. Saves one LLM
+round-trip on every narrow/single-match question for free.
 
 It returns a `TraversalResult` shaped identically to the deep_research
 path (`depth_reached=0, stopped_reason="general_lookup"`, empty

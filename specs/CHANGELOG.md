@@ -1,5 +1,28 @@
 # Specs changelog
 
+## 2026-11-30 — general_lookup speed: parallel searches, provably-safe rerank skip
+
+Two free latency wins identified from the speed/accuracy audit below,
+both pure control-flow with no accuracy tradeoff:
+
+1. **Parallelized the three independent searches** (two vector, one
+   fulltext) in `general_lookup.lookup()` — they had no data dependency
+   on each other but ran sequentially, costing ~3x one search's own
+   latency for no reason. Now run concurrently via
+   `ThreadPoolExecutor(max_workers=3)`, same pattern ingestion's graph
+   extraction already uses.
+2. **Skip `rerank()` entirely when the merged pool has <=1 candidate.**
+   Considered (and rejected) a broader "skip for small pools" version
+   first — that would undermine the reranker's own purpose, since a
+   vague question returning few low-quality matches is exactly where a
+   bad match matters most. The <=1 case is different: `lookup()`'s own
+   fallback-if-empty rule already means a single candidate's verdict
+   can never change the outcome either way, so skipping the LLM call
+   there is a provably safe no-op, not a tradeoff.
+
+`tests/test_general_lookup.py`: 10/10 pass, unchanged (both changes are
+behavior-preserving). Full local suite: 107/107.
+
 ## 2026-11-30 — Speed/accuracy audit: vector search still fast, no ANN index needed
 
 `pgvector_store.search()`'s own comment says it uses no ivfflat/hnsw
