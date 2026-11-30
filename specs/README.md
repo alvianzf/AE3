@@ -31,6 +31,38 @@ misleads the next person who reads it.
   per-version sprawl (16 version folders, 100+ numbered docs) happened,
   and why this reorg exists.
 
+## What every domain file must cover
+
+A domain file is not just a product/behavior description. Each one must
+contain these sections (skip a section only if it's genuinely empty for
+that domain — e.g. a UI-only domain with no database rows of its own
+says so in one line rather than omitting Data Model silently):
+
+1. **Overview** — what this domain is, in product terms. The existing
+   prose-style descriptions already in these files belong here.
+2. **Technical Specs** — the real architecture: modules/files involved,
+   control flow, external services called, how pieces wire together.
+   Reference real file paths and function names, not generic prose.
+3. **Functional Requirements** — what the system must do, as discrete,
+   checkable statements (not a feature list restated as prose). Each
+   one should be falsifiable against the actual code.
+4. **Non-Functional Requirements** — performance, scalability,
+   reliability, security/privacy, and any other quality attribute that
+   actually applies to this domain, with real numbers where they exist
+   (measured latencies, limits, timeouts) rather than vague adjectives.
+5. **Data Model** — every Postgres table and/or Neo4j node/relationship
+   shape this domain owns or reads, with column/property names and
+   types, not just "see the code."
+
+Plus one domain file that's structurally different from the rest:
+
+- [api-specs.md](api-specs.md) — every HTTP endpoint across the app
+  (admin/practitioner/client portals, public site, no-login intake),
+  organized by area: method, path, auth requirement, request/response
+  shape, error codes. This is the one domain file organized around the
+  *interface* rather than a product area — other domain files should
+  link here instead of re-describing a route's wire shape inline.
+
 ## Keep domain files honest
 
 - Ground truth is the code, not the doc. If a domain file and the actual
@@ -57,6 +89,7 @@ it."
 ## Domain index
 
 - [architecture.md](architecture.md) — overall system shape: the three portals, Postgres/Neo4j/pgvector and why all three exist, LLM provider/model-role routing.
+- [api-specs.md](api-specs.md) — every HTTP endpoint across the app, organized by portal/domain: method, path, auth requirement, request/response shape, error codes. Cross-cutting — other domain files link here instead of restating a route's wire shape.
 - [auth-and-accounts.md](auth-and-accounts.md) — the three roles (admin/practitioner/client) and how each does or doesn't authenticate, sessions, Basic/Pro plans and billing, practitioner approval workflow, self-service profile toggles.
 - [admin-portal.md](admin-portal.md) — the Library Studio, user/practitioner/client management, Settings, audit log.
 - [ingestion.md](ingestion.md) — how a document gets into the system: the three upload paths, chunking/embedding/KG extraction, domain-mindful classification, staged review queue, grading policy, privacy.

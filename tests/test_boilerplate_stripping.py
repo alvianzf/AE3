@@ -1,7 +1,11 @@
+import os
 import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("NEBIUS_API_KEY", "test")
 
 from app.graph import store
-from app.ingestion.pipeline import chunk_embedding_text, strip_repeated_boilerplate
+from app.ingestion.pipeline import chunk_embedding_text, generate_chunk_context, strip_repeated_boilerplate
 
 
 class StripRepeatedBoilerplateTests(unittest.TestCase):
@@ -86,6 +90,48 @@ class ChunkEmbeddingTextTests(unittest.TestCase):
 
     def test_empty_filename_stem_falls_back_to_plain_text(self):
         self.assertEqual(chunk_embedding_text("", "plain text"), "plain text")
+
+    def test_real_context_is_preferred_over_filename_stem(self):
+        """Found live, 2026-11-30: a real LLM-written anchor is strictly
+        better grounding than a filename guess — generate_chunk_context()
+        was built to replace the filename-only version when it's
+        available, not stack alongside it."""
+        result = chunk_embedding_text(
+            "DUTCH_HPA_Axis_Slides.pdf", "Cortisol was elevated.",
+            context="This passage describes an elevated cortisol finding on a DUTCH test.")
+        self.assertIn("elevated cortisol finding on a DUTCH test", result)
+        self.assertNotIn("DUTCH HPA Axis Slides", result)
+
+    def test_empty_context_falls_back_to_filename_stem(self):
+        """generate_chunk_context() failing on one chunk (bad response,
+        timeout) must degrade to the old filename-only anchor, not drop
+        every anchor for that chunk."""
+        result = chunk_embedding_text("DUTCH_HPA_Axis_Slides.pdf", "x", context="")
+        self.assertIn("DUTCH HPA Axis Slides", result)
+
+
+class GenerateChunkContextTests(unittest.TestCase):
+    """generate_chunk_context() — the one real LLM call this module adds.
+    Mocked here (app.clients.llm_client.get_client), never a live call."""
+
+    def test_returns_stripped_model_text_and_usage(self):
+        with patch("app.ingestion.pipeline.get_client") as get_client:
+            get_client.return_value.chat_text.return_value = (
+                "  Describes a DUTCH test cortisol result.  ",
+                {"input_tokens": 10, "output_tokens": 5},
+            )
+            blurb, usage = generate_chunk_context("DUTCH HPA Axis Slides", "Cortisol was elevated.")
+        self.assertEqual(blurb, "Describes a DUTCH test cortisol result.")
+        self.assertEqual(usage, {"input_tokens": 10, "output_tokens": 5})
+
+    def test_llm_failure_falls_back_to_empty_blurb_and_zero_usage(self):
+        """A bad chunk must degrade gracefully (chunk_embedding_text()'s
+        own filename fallback), not fail the whole ingest."""
+        with patch("app.ingestion.pipeline.get_client") as get_client:
+            get_client.return_value.chat_text.side_effect = RuntimeError("timeout")
+            blurb, usage = generate_chunk_context("Some Document", "text")
+        self.assertEqual(blurb, "")
+        self.assertEqual(usage, {"input_tokens": 0, "output_tokens": 0})
 
 
 if __name__ == "__main__":

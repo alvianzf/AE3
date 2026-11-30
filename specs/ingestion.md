@@ -74,25 +74,39 @@ For a given source (file, pasted text, or a scraped URL):
    already makes it a no-op there.
 
    **Embedding text differs from stored text.** `ingestion_pipeline.
-   chunk_embedding_text(filename, chunk_text)` is what's actually handed
-   to `Role.EMBEDDER` — the chunk's own `text` field, stored unchanged in
-   both Neo4j and `chunk_embeddings`, never carries this. Found live,
-   2026-11-30, researching recall gaps: a chunk embedded alone has no
-   idea what document it's from — "the levels were within normal range"
-   is nearly unfindable for a query naming the actual test if the chunk
-   itself never repeats that term. This is a zero-cost version of
-   Anthropic's own published "Contextual Retrieval" technique (prepend
-   context before embedding, never before display): the cleaned source
-   filename (extension stripped, `_`/`-` turned into spaces) is known
-   before a single LLM call runs, so every chunk's embedding gets at
-   least the document's own subject matter to anchor on, for free. A full
-   LLM-written per-chunk context blurb would anchor better still but
-   costs one more LLM call per chunk across the whole library — not done.
-   Wired into both chunking pipelines above, plus the per-client vault
-   document/questionnaire-response embed calls (`main.py`). Only affects
-   a chunk's embedding at the moment it's computed — a document already
-   ingested needs re-ingesting to pick this up; nothing recomputes an
-   embedding after the fact.
+   chunk_embedding_text(filename, chunk_text, context="")` is what's
+   actually handed to `Role.EMBEDDER` — the chunk's own `text` field,
+   stored unchanged in both Neo4j and `chunk_embeddings`, never carries
+   this. Found live, 2026-11-30, researching recall gaps: a chunk
+   embedded alone has no idea what document it's from — "the levels
+   were within normal range" is nearly unfindable for a query naming
+   the actual test if the chunk itself never repeats that term.
+
+   Two anchors, in order of preference: `context` — a real, LLM-written
+   sentence from `generate_chunk_context(document_title, chunk_text)`
+   (one `Role.GRAPH_BUILDER` call per chunk, the full version of
+   Anthropic's "Contextual Retrieval" technique the zero-cost version
+   below was originally deferring for cost) — used whenever it's
+   non-empty, since it's strictly better grounding: the model actually
+   read the chunk, a filename only guesses. Falls back to the cleaned
+   source filename (extension stripped, `_`/`-` turned into spaces, no
+   LLM call, known before any call runs) when `context` is empty —
+   either because the caller never asked for one, or
+   `generate_chunk_context()` itself failed on that chunk (times out,
+   bad response — logged and swallowed, never fails the ingest).
+
+   Wired into `ingest()`'s main library path and `scripts/
+   reingest_library.py` — one context blurb generated per chunk,
+   concurrently (`ThreadPoolExecutor(max_workers=8)`, same pattern and
+   cost reasoning as the per-passage graph extraction below). NOT wired
+   into the two per-client vault document-upload paths in `main.py`
+   (lab-panel/document upload, questionnaire-response embed) — those
+   stay filename-only on purpose: interactive, latency-sensitive, one
+   client's own files rather than the shared library, where one more
+   LLM call per chunk isn't worth the added upload latency. Only
+   affects a chunk's embedding at the moment it's computed — a document
+   already ingested needs re-ingesting to pick this up; nothing
+   recomputes an embedding after the fact.
 
    **Re-ingesting an existing document in place.** `store.
    rechunk_document(document_id, passages, entities_per_passage,

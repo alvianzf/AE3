@@ -16,6 +16,15 @@ def _passthrough_rerank(question, patient, candidates):
     return candidates, {"input_tokens": 0, "output_tokens": 0}
 
 
+def _no_decompose(question, patient):
+    """Stand-in for general_lookup.decompose_query() in tests that
+    aren't about decomposition itself — behaves exactly like the
+    pre-decomposition code (one sub-query: the question, unsplit), so
+    every search-call-count/merge/cap assertion in the existing tests
+    still holds unchanged."""
+    return [question], {"input_tokens": 0, "output_tokens": 0}
+
+
 class GeneralLookupTests(unittest.TestCase):
     """Found live, 2026-11-27: embedding a short/vague question directly
     (the original design) returned chunks from completely unrelated
@@ -25,7 +34,8 @@ class GeneralLookupTests(unittest.TestCase):
     seed_search.seed() already does."""
 
     def test_forms_a_search_query_before_embedding(self):
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("athletic performance sports medicine data",
                                {"input_tokens": 10, "output_tokens": 5})) as mocked_form_query, \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
@@ -63,7 +73,8 @@ class GeneralLookupTests(unittest.TestCase):
             {"id": "c", "text": "exact term match", "document_title": "D3",
              "document_id": "d3", "grade": 6, "score": 0.8, "page_start": 1, "page_end": 1},
         ]
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=vector_rows), \
@@ -84,7 +95,8 @@ class GeneralLookupTests(unittest.TestCase):
             {"id": "b", "text": "high", "document_title": "D2", "document_id": "d2",
              "grade": 9, "score": 0.5, "page_start": 1, "page_end": 1},
         ]
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=rows), \
@@ -110,7 +122,8 @@ class GeneralLookupTests(unittest.TestCase):
             {"id": "b", "text": "b", "document_title": "D2", "document_id": "d2",
              "grade": 7, "score": 0.5, "page_start": 1, "page_end": 1},
         ]
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[query_rows, raw_rows]), \
@@ -138,7 +151,8 @@ class GeneralLookupTests(unittest.TestCase):
             {"id": "d2:0", "text": "t", "document_title": "D2", "document_id": "d2",
              "grade": 5, "score": 0.9, "page_start": 1, "page_end": 1},
         ]
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[many_from_one_doc, few_from_other]), \
@@ -177,7 +191,8 @@ class GeneralLookupTests(unittest.TestCase):
             {"id": "d1:least-relevant-high-grade", "text": "t", "document_title": "D1",
              "document_id": "d1", "grade": 9, "score": 0.1, "page_start": 1, "page_end": 1},
         ]
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[rows, []]), \
@@ -248,7 +263,8 @@ class RerankTests(unittest.TestCase):
             {"id": "a", "text": "t", "document_title": "D1", "document_id": "d1",
              "grade": 5, "score": 0.9, "page_start": 1, "page_end": 1},
         ]
-        with patch("app.retrieval.general_lookup.form_search_query",
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[rows, []]), \
@@ -260,6 +276,105 @@ class RerankTests(unittest.TestCase):
             result = general_lookup.lookup("q", _patient(), min_grade=1)
 
         self.assertEqual({c["id"] for c in result.accumulated}, {"a"})
+
+
+class DecomposeQueryTests(unittest.TestCase):
+    """Found live, 2026-11-30: a compound question ("what does X suggest,
+    and is Y appropriate") searched as one embedding dilutes both topics
+    into a vector that matches neither well. decompose_query() splits a
+    genuinely compound question into standalone sub-queries; the common,
+    already-atomic case returns just [question] with no search fanout."""
+
+    def test_atomic_question_returns_itself_unsplit(self):
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"sub_queries": ["what does elevated cortisol suggest"]},
+                {"input_tokens": 3, "output_tokens": 2},
+            )
+            sub_queries, usage = general_lookup.decompose_query(
+                "what does elevated cortisol suggest", _patient())
+
+        self.assertEqual(sub_queries, ["what does elevated cortisol suggest"])
+        self.assertEqual(usage, {"input_tokens": 3, "output_tokens": 2})
+
+    def test_compound_question_splits_into_multiple_sub_queries(self):
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"sub_queries": ["cortisol pattern interpretation", "magnesium dose appropriateness"]},
+                {"input_tokens": 5, "output_tokens": 4},
+            )
+            sub_queries, _ = general_lookup.decompose_query(
+                "what does this cortisol pattern suggest, and is the magnesium dose right",
+                _patient())
+
+        self.assertEqual(sub_queries,
+                        ["cortisol pattern interpretation", "magnesium dose appropriateness"])
+
+    def test_llm_failure_falls_back_to_the_question_unsplit(self):
+        """Same degrade-gracefully pattern as rerank()'s and
+        generate_chunk_context()'s own fallbacks — one bad call must not
+        fail the whole lookup."""
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.side_effect = RuntimeError("timeout")
+            sub_queries, usage = general_lookup.decompose_query("q", _patient())
+
+        self.assertEqual(sub_queries, ["q"])
+        self.assertEqual(usage, {"input_tokens": 0, "output_tokens": 0})
+
+    def test_empty_sub_queries_list_falls_back_to_the_question_unsplit(self):
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"sub_queries": []}, {"input_tokens": 1, "output_tokens": 1},
+            )
+            sub_queries, _ = general_lookup.decompose_query("q", _patient())
+
+        self.assertEqual(sub_queries, ["q"])
+
+
+class LookupDecompositionTests(unittest.TestCase):
+    """lookup()'s own wiring: each sub-query runs the full search
+    pipeline independently and results get merged/deduped before
+    rerank/cap, same as the three-searches-within-one-query merge."""
+
+    def test_two_sub_queries_merge_results_and_combine_usage(self):
+        def fake_search_one(sub_question, patient, min_grade, top_k,
+                           accessible_private_ids, folder, topic):
+            rows = {
+                "topic a": [{"id": "a", "text": "t", "document_title": "D1",
+                           "document_id": "d1", "grade": 5, "score": 0.9,
+                           "page_start": 1, "page_end": 1}],
+                "topic b": [{"id": "b", "text": "t", "document_title": "D2",
+                           "document_id": "d2", "grade": 5, "score": 0.9,
+                           "page_start": 1, "page_end": 1}],
+            }[sub_question]
+            return rows, {"input_tokens": 7, "output_tokens": 3}
+
+        with patch("app.retrieval.general_lookup.decompose_query",
+                  return_value=(["topic a", "topic b"], {"input_tokens": 10, "output_tokens": 5})), \
+            patch("app.retrieval.general_lookup._search_one", side_effect=fake_search_one), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
+            result = general_lookup.lookup("compound question", _patient(), min_grade=1)
+
+        self.assertEqual({c["id"] for c in result.accumulated}, {"a", "b"})
+        # decompose's own usage (10/5) plus both sub-queries' search usage (7/3 each).
+        self.assertEqual(result.usage, {"input_tokens": 24, "output_tokens": 11})
+
+    def test_duplicate_chunk_across_sub_queries_counted_once(self):
+        shared_row = [{"id": "shared", "text": "t", "document_title": "D1",
+                      "document_id": "d1", "grade": 5, "score": 0.9,
+                      "page_start": 1, "page_end": 1}]
+
+        def fake_search_one(sub_question, patient, min_grade, top_k,
+                           accessible_private_ids, folder, topic):
+            return shared_row, {"input_tokens": 0, "output_tokens": 0}
+
+        with patch("app.retrieval.general_lookup.decompose_query",
+                  return_value=(["a", "b"], {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup._search_one", side_effect=fake_search_one), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
+            result = general_lookup.lookup("q", _patient(), min_grade=1)
+
+        self.assertEqual(len(result.accumulated), 1)
 
 
 if __name__ == "__main__":

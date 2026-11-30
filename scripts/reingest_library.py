@@ -46,7 +46,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from app import originals
 from app.clients.llm_client import Role, get_client
 from app.graph import store
-from app.ingestion.pipeline import chunk_embedding_text, extract_graph, strip_repeated_boilerplate
+from app.ingestion.pipeline import (
+    chunk_embedding_text, extract_graph, generate_chunk_context, strip_repeated_boilerplate,
+)
 from app.main import _extract_pages
 from app.retrieval import pgvector_store
 
@@ -70,8 +72,26 @@ def _rechunk_one(doc: dict) -> str:
     if not passages:
         return f"SKIP  {title!r} — no extractable text"
 
+    # Real LLM-written per-chunk context (generate_chunk_context()) — the
+    # full version chunk_embedding_text() used to defer for cost, same
+    # reasoning and same concurrency pattern as the extract_graph()
+    # fan-out just below. Uses the document's real title (known here,
+    # unlike pipeline.py's ingest() which hasn't finished reading it yet
+    # at this point in the parallel flow).
+    contexts: list[str] = [""] * len(passages)
+
+    def _context(i: int, chunk_text: str) -> tuple[int, str]:
+        blurb, _usage = generate_chunk_context(title, chunk_text)
+        return i, blurb
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_context, i, p["text"]) for i, p in enumerate(passages)]
+        for future in as_completed(futures):
+            i, blurb = future.result()
+            contexts[i] = blurb
+
     embeddings = get_client(Role.EMBEDDER).embed(
-        [chunk_embedding_text(filename, p["text"]) for p in passages])
+        [chunk_embedding_text(filename, p["text"], contexts[i]) for i, p in enumerate(passages)])
     for p, e in zip(passages, embeddings):
         p["embedding"] = e
 

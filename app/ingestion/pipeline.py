@@ -563,7 +563,52 @@ def strip_repeated_boilerplate(pages: list[tuple[int | None, str]]) -> list[tupl
     return cleaned
 
 
-def chunk_embedding_text(filename: str, chunk_text: str) -> str:
+CHUNK_CONTEXT_SYSTEM = (
+    "You write one short sentence that anchors a passage pulled out of a "
+    "larger document, so the passage can be found by semantic search even "
+    "when it never repeats the document's own subject matter by name "
+    '(e.g. "the levels were within normal range" naming no test by itself).\n\n'
+    "State what this specific passage covers and how it relates to the "
+    "document it's from. Describe only what the passage itself contains — "
+    "never invent facts, never summarize the document as a whole, never "
+    "add information the passage doesn't state. One sentence, plain prose, "
+    "no preamble."
+)
+
+
+def generate_chunk_context(document_title: str, chunk_text: str) -> tuple[str, dict]:
+    """One Role.GRAPH_BUILDER call per chunk — the full version of
+    Anthropic's published "Contextual Retrieval" technique
+    chunk_embedding_text()'s own docstring anticipated building: a real
+    LLM-written sentence anchoring the chunk to its document, not just
+    the free filename-stem prefix. Reuses Role.GRAPH_BUILDER (same role
+    extract_graph() already pays once per chunk, same "many calls per
+    ingest, so cost/speed matters more than on Reasoner/Checker" reasoning
+    that role's own comment in llm_client.py already gives) rather than
+    minting a new role for one more per-chunk call.
+
+    Deliberately NOT Anthropic's own full version, which sends the whole
+    document as context (practical there because of prompt caching this
+    app has no equivalent infrastructure for) — grounds the blurb on the
+    chunk's own text plus the document's title only. Cheaper and weaker
+    than whole-document grounding, but still real LLM judgment anchoring
+    the chunk's actual content, not just a filename guess.
+
+    Returns (blurb, usage) — ("", zero usage) on any failure (timeout,
+    malformed response), so one bad chunk degrades to the filename-only
+    anchor rather than failing the whole ingest; callers fall back to
+    chunk_embedding_text()'s filename-only behavior when blurb is empty."""
+    prompt = f"Document: {document_title}\n\nPassage:\n---\n{chunk_text}\n---"
+    try:
+        text, usage = get_client(Role.GRAPH_BUILDER).chat_text(
+            CHUNK_CONTEXT_SYSTEM, prompt, max_tokens=200, extra_body=NO_THINKING)
+        return text.strip(), usage
+    except Exception as exc:
+        logging.warning("chunk context generation failed, falling back to filename-only: %s", exc)
+        return "", {"input_tokens": 0, "output_tokens": 0}
+
+
+def chunk_embedding_text(filename: str, chunk_text: str, context: str = "") -> str:
     """What actually gets embedded for a chunk — NOT what gets stored as
     its `text` (every call site keeps storing the plain chunk text; only
     the string handed to the Embedder changes).
@@ -576,15 +621,23 @@ def chunk_embedding_text(filename: str, chunk_text: str) -> str:
     (prepending context before embedding, not before display): the
     source filename, cleaned into a readable phrase, costs nothing to add
     (known before a single LLM call runs) and gives every chunk's
-    embedding at least the document's own subject matter to anchor on. A
-    full LLM-written per-chunk context blurb (what Anthropic's own
-    writeup actually does) would anchor better still, but costs one more
-    LLM call per chunk across the whole library — not done here; this is
-    the zero-cost version. Only affects embedding — only applies to a
-    document ingested (or re-ingested) after this function existed, since
-    an embedding is computed once and stored, not recomputed per query."""
-    stem = " ".join(Path(filename).stem.replace("_", " ").replace("-", " ").split())
-    return f"{stem}\n\n{chunk_text}" if stem else chunk_text
+    embedding at least the document's own subject matter to anchor on.
+
+    `context` — an optional, real LLM-written anchor sentence from
+    generate_chunk_context(), used in place of the filename stem when
+    given (strictly better grounding: the model actually read the
+    chunk, a filename only guesses). Still falls back to the filename
+    stem when `context` is empty — either because the caller never
+    asked for one (the two client-document-upload paths in app/main.py
+    stay filename-only: interactive, latency-sensitive, one client's own
+    files, not the shared library — the extra per-chunk LLM call isn't
+    worth it there) or generate_chunk_context() itself failed on that
+    chunk. Only affects embedding — only applies to a document ingested
+    (or re-ingested) after this function existed, since an embedding is
+    computed once and stored, not recomputed per query."""
+    anchor = context.strip() if context else " ".join(
+        Path(filename).stem.replace("_", " ").replace("-", " ").split())
+    return f"{anchor}\n\n{chunk_text}" if anchor else chunk_text
 
 
 def ingest(*, text: str, filename: str, kind: str, origin: str,
@@ -610,17 +663,43 @@ def ingest(*, text: str, filename: str, kind: str, origin: str,
     # no reason visible in the code; this saves the full wall-clock cost
     # of whichever side finishes first. Same calls, same results, same
     # final store.ingest_document() call — only the order changes.
+    passages = store.chunk_pages(strip_repeated_boilerplate(pages) if pages else [(None, text)])
+    if not passages:
+        raise ValueError("Source produced no passages after chunking.")
+
     t0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=2) as pool:
         card_future = pool.submit(
             read_source, text, filename, kind, origin,
             known_topics=facets["topics"], known_folders=facets["folders"])
 
-        passages = store.chunk_pages(strip_repeated_boilerplate(pages) if pages else [(None, text)])
-        if not passages:
-            raise ValueError("Source produced no passages after chunking.")
+        # Found live, 2026-11-30: a real, per-chunk LLM-written context
+        # blurb (generate_chunk_context()) anchors a chunk's embedding
+        # far better than the filename-stem-only version — the full
+        # version chunk_embedding_text()'s own docstring originally
+        # deferred for cost. Built now; run concurrently across chunks
+        # (same pattern + same cost/speed reasoning as the extract_graph
+        # fan-out below — many calls per ingest, Role.GRAPH_BUILDER is
+        # the cheap/fast role for exactly that reason), one failed blurb
+        # degrades to the filename-only anchor rather than failing the
+        # whole ingest (generate_chunk_context()'s own fallback).
+        contexts: list[str] = [""] * len(passages)
+
+        def _context(i: int, title: str, chunk_text: str) -> tuple[int, str]:
+            blurb, _usage = generate_chunk_context(title, chunk_text)
+            return i, blurb
+
+        with ThreadPoolExecutor(max_workers=8) as context_pool:
+            context_futures = [
+                context_pool.submit(_context, i, Path(filename).stem, p["text"])
+                for i, p in enumerate(passages)
+            ]
+            for future in context_futures:
+                i, blurb = future.result()
+                contexts[i] = blurb
+
         embeddings = get_client(Role.EMBEDDER).embed(
-            [chunk_embedding_text(filename, p["text"]) for p in passages])
+            [chunk_embedding_text(filename, p["text"], contexts[i]) for i, p in enumerate(passages)])
         chunk_embed_elapsed = time.monotonic() - t0
 
         card = card_future.result()

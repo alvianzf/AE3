@@ -1,5 +1,99 @@
 # Specs changelog
 
+## 2026-11-30 — Specs restructure: added api-specs.md, domain files now require NFR/data-model sections
+
+Per explicit user request: domain files were product/architecture
+prose only — no structured functional/non-functional requirements, no
+explicit data-model sections, and no single place describing the HTTP
+interface itself (routes were described piecemeal, inline, wherever a
+domain file happened to mention one). `specs/README.md` now requires
+every domain file to cover Overview/Technical Specs/Functional
+Requirements/Non-Functional Requirements/Data Model, and adds
+`api-specs.md` as a new, structurally different domain file — organized
+around the interface rather than a product area.
+
+Added **`api-specs.md`**: every HTTP endpoint across the app (154
+total — 146 registered directly in `app/main.py`, plus 5 in
+`app/auth.py`'s `register()` and 3 in `app/billing.py`'s, both easy to
+miss with a naive `app/main.py`-only route grep since they're
+registered from a separate module). Organized into 10 sections by
+portal/domain (Auth & Sessions, Billing, Admin — Library, Admin —
+Practitioners/Clients/Questionnaires/Superadmin, Public Site,
+Practitioner — Profile/Contacts/Knowledge, Practitioner — Clients/
+Consult/Sessions/Record, Questionnaires & Intake Links, Client/Intake
+no-login, Infrastructure), each a table of method/path/auth/request/
+response/errors. Other domain files should link here for a route's
+wire shape instead of re-describing it inline going forward.
+
+The 9 pre-existing domain files are being retrofitted with the new
+required sections in the same pass (parallel work, see this entry's
+neighbors below/above for the per-domain specifics as they land).
+
+## 2026-11-30 — Query decomposition for compound questions (built without a measured gap, on request)
+
+The second of two speculative RAG features explicitly requested despite
+no demonstrated gap (`recall_eval.py`'s 12 cases are all single-topic
+and already passing). `general_lookup.decompose_query()` — one more
+`Role.ANSWER_ENGINE` call judging whether a question is actually
+compound, splitting it into 1-3 standalone sub-queries when it is.
+Refactored `lookup()`'s pre-decomposition body into `_search_one()` so
+each sub-query runs the exact same form-query + dual-embed +
+three-way-search pipeline independently, concurrently across
+sub-queries, merged/deduped before the existing rerank/cap logic —
+unchanged.
+
+Cost: the atomic-question case (the common one) only pays for the one
+decompose call, no extra search fanout — `decompose_query()` returns
+`[question]` unsplit for those. A genuinely compound question pays
+`N×` the search cost, bounded at 3. Falls back to `[question]` on any
+failure (same degrade-gracefully pattern as `rerank()`/
+`generate_chunk_context()`).
+
+`tests/test_general_lookup.py`: 6 new tests (`DecomposeQueryTests`,
+`LookupDecompositionTests`), all 7 existing `lookup()`-calling tests
+updated to mock `decompose_query` (one sub-query, unsplit — their own
+assertions are otherwise unchanged). 16/16 in this file, 117/117 full
+suite. Live verification blocked by the same Anthropic billing outage
+as everything else this session that needs a real chat call.
+
+## 2026-11-30 — Full LLM-written contextual chunk summaries (built without a measured gap, on request)
+
+The first of two speculative RAG features explicitly requested despite
+no demonstrated recall gap — flagged as "no evidence this is needed,
+would cost real money to build and run" before being told to build it
+anyway. `app/ingestion/pipeline.py`'s `generate_chunk_context()`: one
+`Role.GRAPH_BUILDER` call per chunk writing a real anchor sentence
+(what Anthropic's own "Contextual Retrieval" writeup actually does),
+replacing the filename-stem-only version `chunk_embedding_text()`'s own
+docstring had explicitly deferred for cost. `chunk_embedding_text()`
+now takes an optional `context` param — uses the real blurb when
+non-empty, falls back to the filename stem otherwise (empty blurb from
+a failed generation call, or a caller that never asked for one).
+
+Wired into `ingest()`'s main library path and `scripts/
+reingest_library.py` (concurrent per-chunk, `ThreadPoolExecutor(
+max_workers=8)`, same pattern as the existing per-passage graph
+extraction) — deliberately NOT wired into the two per-client vault
+document-upload paths in `main.py`, which stay filename-only
+(interactive, latency-sensitive, one client's own files, not the
+shared library).
+
+Doesn't retroactively improve the library just ingested this session —
+only affects a chunk's embedding at the moment it's computed. Running
+it against the existing ~16K-chunk library would mean a *third* full
+re-ingest pass this session, each chunk costing one more LLM call;
+not run yet — flagging that as a real cost/time decision before doing
+it, same as the first re-ingest was explicitly confirmed rather than
+run unprompted.
+
+`tests/test_boilerplate_stripping.py`: 4 new tests (2 for
+`chunk_embedding_text()`'s context-vs-filename-fallback behavior, 2 for
+`generate_chunk_context()`'s own success/failure paths). 111/111 full
+suite at the time. Live verification blocked by the same Anthropic
+billing outage as everything else this session that needs a real chat
+call (Role.GRAPH_BUILDER included — the provider toggle currently
+routes every chat role through Anthropic, not just Role.ANSWER_ENGINE).
+
 ## 2026-11-30 — deep_research's real bottleneck: an unindexed full graph scan on every hop
 
 The biggest finding of this session's speed/accuracy audit. Profiled

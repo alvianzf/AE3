@@ -216,7 +216,33 @@ text)) STORED` column with a GIN index (`pgvector_store.ensure_schema()`)
 corpus, no ANN index yet" reasoning as the vector column. Costs one
 extra string in the already-batched embed call, one extra (cheap,
 no-ANN-index) pgvector vector query, and one GIN-indexed fulltext
-query — no new LLM reasoning call. The three searches run concurrently
+query — no new LLM reasoning call.
+
+**Split before searching, when the question is genuinely compound.**
+`general_lookup.decompose_query(question, patient)` — one more
+`Role.ANSWER_ENGINE` call, before `form_search_query()` runs at all —
+judges whether the question is actually asking about more than one
+distinct topic at once ("what does this cortisol pattern suggest, and
+is the magnesium dose appropriate" is two topics, not one) and, if so,
+splits it into 1-3 standalone sub-queries. The common case — an already
+atomic question, which is most of them — returns exactly one sub-query
+(the question itself), so the only added cost is the one decompose call;
+no extra search fanout. A genuinely compound question gets each
+sub-query run through the full pipeline independently (`_search_one()`
+— the same form-query + dual-embed + three-way-search body `lookup()`
+always ran, pulled out so each sub-query can run it), concurrently
+across sub-queries, then every sub-query's candidates merge/dedup
+before rerank/cap — same merge-by-id already used to combine the three
+searches *within* one sub-query.
+
+Built without a demonstrated recall gap — `recall_eval.py`'s 12 cases
+are all single-topic and were already passing — on explicit instruction
+to build it regardless of that. Falls back to `[question]` (searched
+unsplit, same as before this feature existed) on any decomposition
+failure, same "degrade gracefully, never fail the whole lookup over one
+bad call" pattern `rerank()` and `generate_chunk_context()` both use.
+
+The three searches run concurrently
 (`ThreadPoolExecutor(max_workers=3)`, same pattern ingestion's per-passage
 graph extraction already uses) — found live, 2026-11-30: they're fully
 independent (two different embeddings, one keyword query, no data

@@ -8,6 +8,7 @@ there (mirrored at ingest time, not looked up from Neo4j).
 """
 from __future__ import annotations
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
@@ -97,6 +98,109 @@ def rerank(question: str, patient: PatientContext, candidates: list[dict]
     return [c for c in candidates if c["id"] in relevant_ids], usage
 
 
+DECOMPOSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "sub_queries": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 3,
+            "description": "1-3 standalone search queries. Return exactly "
+                          "one (the question itself) when it's already a "
+                          "single topic — most questions are.",
+        },
+    },
+    "required": ["sub_queries"],
+    "additionalProperties": False,
+}
+
+DECOMPOSE_SYSTEM = (
+    "You decide whether a practitioner's question is actually asking about "
+    "more than one distinct topic at once, and if so, split it into "
+    "separate standalone search queries.\n\n"
+    "Most questions are already a single topic — return exactly one "
+    "sub-query (the question itself) for those. Do not split a question "
+    "just because it's long or has multiple clauses that are all part of "
+    "the same inquiry. Only split when it genuinely asks about two or more "
+    "separable things (e.g. \"what does this client's cortisol pattern "
+    "suggest, and is their current magnesium dose appropriate\" is two "
+    "different topics, not one). Each sub-query must stand alone — "
+    "understandable without the others."
+)
+
+
+def decompose_query(question: str, patient: PatientContext) -> tuple[list[str], dict]:
+    """Found live, 2026-11-30: a compound question ("what does X suggest,
+    and is Y appropriate") searched as one embedding, diluting both
+    topics into a single vector that matches neither well — no evidence
+    yet that this is costing real recall (recall_eval.py's 12 cases are
+    all single-topic), built anyway per explicit instruction to build it
+    regardless. One Role.ANSWER_ENGINE call, same role/pattern
+    form_search_query() already uses — added cost on every lookup()
+    call, not just compound ones, since there's no free way to tell
+    a question is compound without asking.
+
+    Returns ([question], zero usage) on any failure — same "degrade to
+    the pre-decomposition behavior, never fail the whole lookup over one
+    bad call" pattern as rerank()'s and generate_chunk_context()'s own
+    fallbacks — and ([question], real usage) whenever the model judges
+    the question atomic, which recall_eval.py's own cases should hit
+    every time."""
+    prompt = f"Client context:\n{patient.as_query_text()}\n\nQuestion: {question}"
+    try:
+        result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
+            DECOMPOSE_SYSTEM, prompt, DECOMPOSE_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+        sub_queries = [q.strip() for q in result.get("sub_queries") or [] if q.strip()]
+        return sub_queries or [question], usage
+    except Exception as exc:
+        logging.warning("query decomposition failed, searching the question unsplit: %s", exc)
+        return [question], dict(_ZERO_USAGE)
+
+
+def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_k: int,
+                accessible_private_ids: set[str] | None, folder: str, topic: str
+                ) -> tuple[list[dict], dict]:
+    """One sub-query's worth of search — form a search phrase, embed both
+    it and the raw sub-question, run the three-way vector+fulltext
+    search, merge/dedup. Exactly `lookup()`'s own pre-decomposition body,
+    pulled out so decompose_query()'s 1-3 sub-queries can each run this
+    independently and have their results merged before rerank/cap."""
+    search_query, query_usage = form_search_query(sub_question, patient)
+    query_text = f"{patient.as_query_text()}\n\nQuestion: {search_query}"
+    raw_text = f"{patient.as_query_text()}\n\nQuestion: {sub_question}"
+    query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([query_text, raw_text])
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        rows_future = pool.submit(
+            search, query_embedding, top_k=top_k, min_grade=min_grade,
+            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+        raw_rows_future = pool.submit(
+            search, raw_embedding, top_k=top_k, min_grade=min_grade,
+            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+        fulltext_rows_future = pool.submit(
+            search_fulltext, search_query, top_k=top_k, min_grade=min_grade,
+            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
+        rows = rows_future.result()
+        raw_rows = raw_rows_future.result()
+        fulltext_rows = fulltext_rows_future.result()
+    seen_ids: set[str] = set()
+    merged_rows = []
+    for r in (*rows, *raw_rows, *fulltext_rows):
+        if r["id"] in seen_ids:
+            continue
+        seen_ids.add(r["id"])
+        merged_rows.append(r)
+    candidates = [
+        {
+            "id": r["id"], "text": r["text"], "document_title": r["document_title"],
+            "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
+            "page_start": r["page_start"], "page_end": r["page_end"],
+        }
+        for r in merged_rows
+    ]
+    return candidates, query_usage
+
+
 def lookup(question: str, patient: PatientContext, min_grade: int,
           top_k: int | None = None,
           accessible_private_ids: set[str] | None = None,
@@ -128,65 +232,38 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     `page_start`/`page_end`), so `store.is_chunk()` and `_locator()` see
     a normal chunk — they're duck-typed on the dict shape, not the source.
     """
-    search_query, query_usage = form_search_query(question, patient)
-    query_text = f"{patient.as_query_text()}\n\nQuestion: {search_query}"
-    # Found live, 2026-11-30: real answers going missing despite the
-    # source genuinely being in the library, traced to this searching only
-    # one phrasing — the LLM-formed search_query. Also embedding the
-    # practitioner's raw question (one extra string in the same batched
-    # Embedder call, no new LLM reasoning call) searches a second angle
-    # instead of trusting one paraphrase to find everything, the same fix
-    # applied to seed_search.seed() for the deep_research path.
-    raw_text = f"{patient.as_query_text()}\n\nQuestion: {question}"
-    query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([query_text, raw_text])
     k = top_k or cfg.traversal_seed_top_k
-    # Found live, 2026-11-30: these three searches are fully independent
-    # (two different embeddings, one keyword query, no data dependency
-    # between them) but ran one after another — ~40ms each per a live
-    # latency check on production, so sequentially this step alone cost
-    # ~3x longer than it needed to. Run concurrently instead, same
-    # ThreadPoolExecutor pattern ingestion's per-passage graph extraction
-    # already uses for the same reason.
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        rows_future = pool.submit(
-            search, query_embedding, top_k=k, min_grade=min_grade,
-            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
-        raw_rows_future = pool.submit(
-            search, raw_embedding, top_k=k, min_grade=min_grade,
-            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
-        # Found live, 2026-11-30: this path was pure embedding similarity —
-        # an exact term a semantic embedding doesn't lock onto precisely (a
-        # drug name, a lab code, an acronym) could be missed entirely.
-        # Keyword search on the formed query (same text seed_search.seed()'s
-        # own fulltext hit uses) alongside the two vector searches above,
-        # merged the same way — this is the fast path's version of the
-        # vector+fulltext hybrid seed_search.seed() already does for
-        # deep_research.
-        fulltext_rows_future = pool.submit(
-            search_fulltext, search_query, top_k=k, min_grade=min_grade,
-            accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
-        rows = rows_future.result()
-        raw_rows = raw_rows_future.result()
-        fulltext_rows = fulltext_rows_future.result()
+    # Found live, 2026-11-30: a compound question searched as one
+    # embedding dilutes both topics into a vector that matches neither
+    # well. decompose_query() splits it into 1-3 standalone sub-queries
+    # (1 — the question unsplit — for the common, already-atomic case,
+    # which is the only extra cost then: one decompose call with no
+    # extra search fanout). Each sub-query runs the exact same
+    # form-query + dual-embed + three-way-search pipeline independently
+    # (_search_one(), concurrently across sub-queries — cheap, since
+    # each one's own three searches are already parallelized inside it)
+    # and all of their candidates are merged/deduped before rerank/cap,
+    # same as merging the three searches within one sub-query already
+    # works.
+    sub_queries, decompose_usage = decompose_query(question, patient)
+    with ThreadPoolExecutor(max_workers=max(1, len(sub_queries))) as pool:
+        futures = [
+            pool.submit(_search_one, sq, patient, min_grade, k,
+                       accessible_private_ids, folder, topic)
+            for sq in sub_queries
+        ]
+        results = [f.result() for f in futures]
     seen_ids: set[str] = set()
-    merged_rows = []
-    for r in (*rows, *raw_rows, *fulltext_rows):
-        if r["id"] in seen_ids:
-            continue
-        seen_ids.add(r["id"])
-        merged_rows.append(r)
-    # `score` (cosine similarity to the query, from pgvector_store.search())
-    # carried through rather than dropped — the cap below uses it to keep
-    # each document's most *relevant* chunks, and a future rerank step can
-    # read it without another round-trip to Postgres.
-    accumulated = [
-        {
-            "id": r["id"], "text": r["text"], "document_title": r["document_title"],
-            "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
-            "page_start": r["page_start"], "page_end": r["page_end"],
-        }
-        for r in merged_rows
-    ]
+    accumulated = []
+    query_usage = dict(decompose_usage)
+    for candidates, usage in results:
+        query_usage["input_tokens"] += usage["input_tokens"]
+        query_usage["output_tokens"] += usage["output_tokens"]
+        for c in candidates:
+            if c["id"] in seen_ids:
+                continue
+            seen_ids.add(c["id"])
+            accumulated.append(c)
     # Reranked before the per-document cap — not after — so a document's
     # cap-worth of chunks is spent on ones actually judged relevant, not
     # just the ones that happened to rank highest on raw similarity.
