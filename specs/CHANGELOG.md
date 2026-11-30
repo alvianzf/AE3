@@ -1,5 +1,36 @@
 # Specs changelog
 
+## 2026-11-30 — In-place library re-ingest (fourth follow-up)
+
+The two fixes below (boilerplate-stripped chunking, contextual chunk
+embeddings) only benefit documents ingested after they landed — the
+existing ~89-document library needed a deliberate re-ingest to actually
+pick them up. Investigated the existing "replace a document" upload
+path first (`_ingest_pages` with `replaces=` → `store.
+ingest_document()`) and found it unsuitable for a bulk pass: it always
+mints a brand-new `document_id`, which would orphan every past
+consult/library-chat citation of the old id across the library's whole
+history, and it has its own pre-existing bug (never cleans up the old
+id's `chunk_embeddings` rows on replace, silently duplicating content
+in future `general_lookup` searches).
+
+- New `store.rechunk_document(document_id, passages,
+  entities_per_passage, relationships)` — replaces a document's Chunk
+  subgraph (text, embeddings, entity MENTIONS edges) in place, same
+  `document_id`, title, grade, folder, privacy and owner untouched.
+  Entities are MERGEd, never deleted (shared across documents).
+- New `scripts/reingest_library.py` — for every existing document,
+  reads its archived original file, re-extracts pages, strips
+  boilerplate, re-chunks, re-embeds with the new contextual filename
+  anchor, re-runs per-passage knowledge-graph extraction (needed so
+  deep_research's graph traversal doesn't lose every entity for a
+  rechunked document), and calls `rechunk_document()` +
+  re-mirrors into `chunk_embeddings`. A document with no archived
+  original is skipped and reported, not guessed at. Safe to re-run or
+  interrupt.
+
+See specs/ingestion.md's chunking section for the full writeup.
+
 ## 2026-11-30 — Contextual chunk embeddings + recall regression eval (third follow-up)
 
 Closed out the remaining two items from the research pass below:

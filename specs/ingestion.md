@@ -93,6 +93,27 @@ For a given source (file, pasted text, or a scraped URL):
    a chunk's embedding at the moment it's computed — a document already
    ingested needs re-ingesting to pick this up; nothing recomputes an
    embedding after the fact.
+
+   **Re-ingesting an existing document in place.** `store.
+   rechunk_document(document_id, passages, entities_per_passage,
+   relationships)` replaces a document's Chunk subgraph (and whatever
+   caller mirrors into `chunk_embeddings`) under its existing
+   `document_id` — title, grade, folder, privacy, owner, topics all
+   untouched. This is deliberately NOT the existing "replace a
+   document" upload path (`_ingest_pages` with `replaces=`, which calls
+   `store.ingest_document()`): that path always mints a brand-new
+   `document_id`, which would orphan every past consult/library-chat
+   citation of the old one — fine for a genuinely new revision a
+   practitioner deliberately uploads, wrong for a maintenance pass over
+   the whole library. `scripts/reingest_library.py` uses
+   `rechunk_document()` to apply a chunking/embedding fix (e.g. the two
+   above) to every already-ingested document: re-extracts each
+   document's archived original file (`app/originals.py`), re-chunks,
+   re-embeds, re-runs knowledge-graph extraction per passage (skipping
+   it would leave deep_research with no entities for that document), and
+   re-mirrors into pgvector. Needs a document's original file archived
+   to run at all — one with none is skipped and reported, never guessed
+   at from its lossy stored `body` text.
 3. **Reader call → source card.** `read_source()` in
    `app/ingestion/pipeline.py` sends a bounded sample of the text (see
    `_reader_sample()` — beginning + middle + end, not a head-truncate, so a

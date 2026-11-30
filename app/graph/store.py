@@ -284,6 +284,78 @@ def ingest_document(
     return get_document(document_id)
 
 
+def rechunk_document(document_id: str, passages: list[dict],
+                     entities_per_passage: list[list[dict]] | None = None,
+                     relationships: list[dict] | None = None) -> dict:
+    """Replace a document's Chunk subgraph in place — same document_id,
+    title, grade, folder_path, privacy and owner untouched — for
+    re-running chunking/embedding on an existing source (e.g. to pick up
+    a chunking or embedding fix) without the churn of ingest_document()'s
+    delete-and-recreate-with-a-new-id (see scripts/reingest_library.py),
+    which would orphan every past citation of the old id.
+
+    Deliberately narrow: only Chunk nodes (and the entity MENTIONS edges
+    that die with them) are replaced. `doc.body`/`content_hash`/
+    `char_count` (the full extracted text, used for admin search and
+    duplicate detection) are left untouched — updating them is a
+    separate concern from fixing chunk-level recall, and touching
+    content_hash risks colliding with the uniqueness constraint it
+    backs. `doc.passage_count` IS updated — it directly describes the
+    chunk list this function just replaced, so leaving it stale would be
+    a visible bug in the admin UI.
+
+    Entities are MERGEd, never deleted — they can be (and often are)
+    shared across documents, so dropping a Chunk here must never drop an
+    Entity other documents still point to."""
+    entities_per_passage = entities_per_passage or [[] for _ in passages]
+    rows = [
+        {"id": f"{document_id}:{i}", "text": p["text"], "chunk_index": i,
+         "page_start": p["page_start"], "page_end": p["page_end"],
+         "embedding": p.get("embedding")}
+        for i, p in enumerate(passages)
+    ]
+    entity_rows = [
+        {"chunk_index": i, "name": canon(e["name"]), "type": e.get("type") or "Unknown"}
+        for i, ents in enumerate(entities_per_passage) for e in ents if e.get("name")
+    ]
+
+    with session() as s:
+        s.run(
+            """
+            MATCH (doc:Document {id: $id})-[:HAS_CHUNK]->(c:Chunk)
+            DETACH DELETE c
+            """,
+            id=document_id,
+        )
+        s.run(
+            """
+            MATCH (doc:Document {id: $id})
+            SET doc.passage_count = $total
+            FOREACH (row IN $rows |
+              CREATE (c:Chunk {id: row.id, text: row.text, chunk_index: row.chunk_index,
+                               page_start: row.page_start, page_end: row.page_end,
+                               embedding: row.embedding})
+              CREATE (doc)-[:HAS_CHUNK]->(c))
+            """,
+            id=document_id, total=len(passages), rows=rows,
+        )
+        _link_chunks_in_order(s, document_id)
+        if entity_rows:
+            s.run(
+                """
+                UNWIND $rows AS row
+                MATCH (doc:Document {id: $id})-[:HAS_CHUNK]->(c:Chunk {chunk_index: row.chunk_index})
+                MERGE (e:Entity {name: row.name})
+                  ON CREATE SET e.id = randomUUID(), e.type = row.type
+                MERGE (c)-[:MENTIONS]->(e)
+                """,
+                id=document_id, rows=entity_rows,
+            )
+        _upsert_relationships(relationships or [], s)
+    log("admin", "rechunk", f"{len(passages)} passage(s)")
+    return get_document(document_id)
+
+
 def link_document(document_id: str, entities_per_passage: list[list[dict]],
                   relationships: list[dict] | None = None) -> int:
     """Attach entities/relationships to an already-ingested document —
