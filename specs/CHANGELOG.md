@@ -1,5 +1,33 @@
 # Specs changelog
 
+## 2026-11-30 — Seed-stage relevance judging for deep_research (sixth follow-up)
+
+Found while checking whether deep_research had the same gap the prior
+entry fixed in `general_lookup`: it did, and more exposed. `GraphTraversalRetriever.
+retrieve_streaming()` put the initial seed chunks/entities (from
+`seed_search.seed()`/`two_stage_discover()` — the same vector+keyword
+surface-similarity search) straight into `accumulated` and the hop
+frontier with zero relevance judgment — only candidates discovered via
+*later* hop-expansion ever got judged. A bad seed doesn't just pollute
+the answer, it anchors every hop that follows, burning hops exploring
+from an irrelevant starting point.
+
+Fixed by reusing the existing `judge_fn`/`llm_judge_relevance` machinery
+— no new reranker needed, since it already judges a mix of chunks and
+entities. Seeds are now judged exactly like a hop-0 candidate set before
+the main loop starts; a seed judged irrelevant is dropped from both
+`accumulated` and the frontier (so hop expansion never explores from it)
+unless that would leave zero seeds, in which case the unfiltered seed
+set is kept (same single-shot-with-no-recovery-hop reasoning as
+`general_lookup.rerank()`'s own fallback). Logged into `path_log` at
+`hop=0` for the same traceability every later hop's judgment already
+gets.
+
+New/updated tests in `tests/test_traversal.py` (2 new, 2 updated for the
+now-larger path_log and the now-judged-not-unjudged seed). Full local
+suite: 107/107. Live verification still blocked on the same billing
+issue as the prior entry.
+
 ## 2026-11-30 — general_lookup reranking (fifth follow-up)
 
 Added a reranking step to `general_lookup.lookup()`: `score` (cosine

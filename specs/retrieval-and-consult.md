@@ -109,9 +109,32 @@ separately below):
    fix as general_lookup's, below.
 
 2. **Stage 2 — `GraphTraversalRetriever.retrieve_streaming()`**: the
-   original hop-by-hop traversal, unchanged, just starting from stage
-   1's diverse frontier and budgeted for fewer additional hops
-   (`cfg.traversal_stage2_max_depth`). Each hop: fetch unvisited
+   original hop-by-hop traversal, just starting from stage 1's diverse
+   frontier and budgeted for fewer additional hops
+   (`cfg.traversal_stage2_max_depth`).
+
+   **The seed frontier is judged before the loop starts, not trusted
+   outright.** Found live, 2026-11-30 (the same gap `general_lookup.
+   rerank()` was added for): seed chunks/entities come straight from
+   `seed_search.seed()`/`two_stage_discover()` — vector + keyword
+   similarity, which can surface something that merely shares
+   vocabulary with the question. Every later hop's *new* candidates
+   already got judged by `judge_fn` before joining the frontier — the
+   seeds themselves never did, despite anchoring every hop that follows
+   (a bad seed doesn't just pollute the answer, it burns whole hops
+   exploring from an irrelevant starting point). Now judged exactly like
+   a hop-0 candidate set (`judge_fn(question, patient, [], seed_candidates)`,
+   "accumulated so far" empty since nothing's gathered yet), logged into
+   `path_log` at `hop=0`. A single-shot call with no recovery hop — if
+   it would start the whole traversal with zero seeds, falls back to the
+   unfiltered seed set rather than trusting one unrecoverable verdict to
+   produce an empty answer. `two_stage_discover()`'s own broad seed
+   (step 1, below) is still "unconditionally trusted" at that stage, by
+   design — but it flows through this same judging the moment it enters
+   `retrieve_streaming()`, so the gap is closed at the one choke point
+   both seeding paths pass through, not patched separately in each.
+
+   Each hop: fetch unvisited
    neighbors of the current frontier (one Cypher call), batch them into
    one LLM relevance judgment against the original question + patient
    context + everything accumulated so far (not just the immediate

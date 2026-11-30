@@ -65,8 +65,12 @@ class TraversalStoppingTests(unittest.TestCase):
 
         self.assertEqual(result.stopped_reason, "frontier_empty")
         self.assertEqual(result.depth_reached, 1)
-        # The seed survives (it was never judged, only expanded from);
-        # neither candidate does, since both were judged irrelevant.
+        # The seed survives even though judge_fn marks it irrelevant too
+        # (it's the only seed) — a single irrelevant judgment with no
+        # recovery hop must not start the whole traversal with zero
+        # seeds, so the fallback (see retrieve_streaming()) keeps it.
+        # Neither hop-1 candidate gets that same fallback — a pruned hop
+        # candidate is expected to actually die, not be rescued.
         self.assertEqual({r["id"] for r in result.accumulated}, {"seed1"})
         fetch.assert_called_once()
 
@@ -133,16 +137,47 @@ class TraversalStoppingTests(unittest.TestCase):
 
     def test_path_log_records_every_judged_candidate(self):
         """Medical-safety requirement from the spec: every expansion and
-        every prune must be traceable, not just the survivors."""
+        every prune must be traceable, not just the survivors — the
+        seed stage's own judgment (hop=0) included, now that seeds get
+        judged too."""
         with patch("app.retrieval.traversal.store.fetch_hop_neighbors") as fetch:
             fetch.side_effect = [[_candidate("a"), _candidate("b")], []]
             retriever = GraphTraversalRetriever(max_depth=10, judge_fn=_all_irrelevant)
             result = retriever.retrieve("question", _patient(), _seed("seed1"))
 
-        self.assertEqual(len(result.path_log), 2)
-        self.assertEqual({e.candidate_id for e in result.path_log}, {"a", "b"})
+        self.assertEqual(len(result.path_log), 3)
+        self.assertEqual({e.candidate_id for e in result.path_log}, {"seed1", "a", "b"})
         self.assertTrue(all(not e.relevant for e in result.path_log))
         self.assertTrue(all(e.reason for e in result.path_log))
+        self.assertEqual(next(e.hop for e in result.path_log if e.candidate_id == "seed1"), 0)
+
+    def test_seed_judged_irrelevant_is_dropped_when_another_seed_survives(self):
+        """Found live, 2026-11-30: seed chunks/entities used to enter
+        accumulated/the frontier completely unjudged — the same surface-
+        similarity blind spot general_lookup.rerank() was added to fix.
+        Judged here exactly like a hop-0 candidate set."""
+        with patch("app.retrieval.traversal.store.fetch_hop_neighbors") as fetch:
+            fetch.return_value = []
+
+            def judge(question, patient, accumulated, candidates):
+                return [{"id": c["id"], "relevant": c["id"] != "irrelevant_seed", "reason": ""}
+                        for c in candidates], dict(_ZERO_USAGE)
+
+            retriever = GraphTraversalRetriever(max_depth=10, judge_fn=judge)
+            result = retriever.retrieve(
+                "question", _patient(), _seed("good_seed", "irrelevant_seed"))
+
+        self.assertEqual({r["id"] for r in result.accumulated}, {"good_seed"})
+
+    def test_all_seeds_irrelevant_falls_back_to_unfiltered_seed_set(self):
+        """A single-shot seed judgment with no recovery hop must not
+        start the whole traversal with zero seeds."""
+        with patch("app.retrieval.traversal.store.fetch_hop_neighbors") as fetch:
+            fetch.return_value = []
+            retriever = GraphTraversalRetriever(max_depth=10, judge_fn=_all_irrelevant)
+            result = retriever.retrieve("question", _patient(), _seed("seed1", "seed2"))
+
+        self.assertEqual({r["id"] for r in result.accumulated}, {"seed1", "seed2"})
 
 
 if __name__ == "__main__":

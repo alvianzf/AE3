@@ -207,12 +207,46 @@ class GraphTraversalRetriever:
         """
         frontier = list(dict.fromkeys([*seed_result.seed_chunk_ids, *seed_result.seed_entity_ids]))
         visited: set[str] = set(frontier)
-        accumulated: dict[str, dict] = {fid: seed_result.seed_records[fid] for fid in frontier}
         path_log: list[HopLogEntry] = []
+        total_usage = dict(_ZERO_USAGE)
+
+        # Found live, 2026-11-30 (same gap general_lookup.rerank() was
+        # added for): seed chunks/entities come straight from
+        # seed_search.seed() — vector + keyword similarity, the same
+        # surface-similarity mechanism that can surface something that
+        # merely shares vocabulary with the question. Every later hop's
+        # NEW candidates get judged by judge_fn before joining the
+        # frontier/accumulated — the seeds themselves never did, despite
+        # being what every hop then expands from: a bad seed doesn't
+        # just pollute the answer, it burns whole hops exploring from an
+        # irrelevant starting point. Judged here exactly like a hop-0
+        # candidate set (nothing gathered yet, so `accumulated` passed
+        # to judge_fn is empty) — same judge_fn, no new machinery.
+        seed_candidates = [seed_result.seed_records[fid] for fid in frontier]
+        seed_judgments, seed_usage = self.judge_fn(question, patient, [], seed_candidates)
+        total_usage["input_tokens"] += seed_usage.get("input_tokens", 0)
+        total_usage["output_tokens"] += seed_usage.get("output_tokens", 0)
+        relevant_seed_ids = [
+            cand["id"] for cand, verdict in zip(seed_candidates, seed_judgments)
+            if verdict.get("relevant")
+        ]
+        for cand, verdict in zip(seed_candidates, seed_judgments):
+            path_log.append(HopLogEntry(
+                hop=0, candidate_id=cand["id"], candidate_label=_candidate_label(cand),
+                relevant=bool(verdict.get("relevant")), reason=verdict.get("reason", ""),
+            ))
+        # A single-shot judgment with no recovery hop (same reasoning as
+        # general_lookup.rerank()'s fallback) — if it would start the
+        # whole traversal with zero seeds, fall back to the unfiltered
+        # seed set rather than trusting one unrecoverable verdict to
+        # produce an empty answer outright.
+        if relevant_seed_ids:
+            frontier = relevant_seed_ids
+        visited = set(frontier)
+        accumulated: dict[str, dict] = {fid: seed_result.seed_records[fid] for fid in frontier}
 
         depth = 0
         stopped_reason = "frontier_empty"
-        total_usage = dict(_ZERO_USAGE)
         while frontier:
             if depth >= self.max_depth:
                 stopped_reason = "max_depth_reached"
