@@ -176,7 +176,11 @@ def search(query_embedding: list[float], top_k: int, min_grade: int,
     The library is small enough today that a sequential scan over
     chunk_embeddings is fast on its own; an ivfflat/hnsw index is the
     obvious next step if the corpus grows large enough for this to
-    start costing real time, not added preemptively.
+    start costing real time, not added preemptively. Checked live,
+    2026-11-30, after a full-library re-ingest: ~16K rows, ~40-45ms warm
+    sequential-scan latency — still fine. Worth re-checking again next
+    time the library grows substantially, not just assuming "small" is
+    still true.
 
     `min_grade` no longer excludes a chunk from this search — grade is a
     trust signal the Reasoner weighs when sources conflict

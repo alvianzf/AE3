@@ -1,5 +1,21 @@
 # Specs changelog
 
+## 2026-11-30 — Speed/accuracy audit: vector search still fast, no ANN index needed
+
+`pgvector_store.search()`'s own comment says it uses no ivfflat/hnsw
+index — "the library is small enough today... not added preemptively"
+— and flags growth as the thing to watch for. After this session's
+full-library re-ingest, checked directly: `chunk_embeddings` is now at
+15,989 rows (up from whatever it was pre-re-ingest — some single
+documents produced 2,000+ chunks each). Measured a real cosine-distance
+sequential scan against production at that row count: ~300ms cold,
+~40-45ms warm across repeated trials. Still fast enough that an ANN
+index isn't warranted yet — noted here so the next person checking this
+doesn't have to re-derive it from scratch, and so there's a real number
+("~16K rows, ~40ms") to compare against the next time this gets
+re-checked, not just the original comment's now-stale "small enough
+today."
+
 ## 2026-11-30 — Seed-stage relevance judging for deep_research (sixth follow-up)
 
 Found while checking whether deep_research had the same gap the prior
