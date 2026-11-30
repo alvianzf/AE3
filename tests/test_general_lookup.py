@@ -83,5 +83,37 @@ class GeneralLookupTests(unittest.TestCase):
         self.assertEqual(len(result.accumulated), 2)
 
 
+    def test_caps_chunks_per_document_so_one_source_cant_crowd_out_others(self):
+        """Found live, 2026-11-30: a real benchmark run returned 5 of 15
+        chunks from a single document — general_lookup had no per-document
+        cap at all, unlike deep_research. Now capped at
+        cfg.traversal_max_chunks_per_document_final (4 by default)."""
+        many_from_one_doc = [
+            {"id": f"d1:{i}", "text": f"t{i}", "document_title": "D1", "document_id": "d1",
+             "grade": 9 - i, "page_start": 1, "page_end": 1}
+            for i in range(6)
+        ]
+        few_from_other = [
+            {"id": "d2:0", "text": "t", "document_title": "D2", "document_id": "d2",
+             "grade": 5, "page_start": 1, "page_end": 1},
+        ]
+        with patch("app.retrieval.general_lookup.form_search_query",
+                  return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+            patch("app.retrieval.general_lookup.search", side_effect=[many_from_one_doc, few_from_other]):
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
+
+            result = general_lookup.lookup("q", _patient(), min_grade=1)
+
+        d1_count = sum(1 for c in result.accumulated if c["document_id"] == "d1")
+        d2_count = sum(1 for c in result.accumulated if c["document_id"] == "d2")
+        self.assertEqual(d1_count, 4)  # capped, not all 6
+        self.assertEqual(d2_count, 1)  # untouched, under the cap
+        # Capping keeps the highest-trust chunks (already grade-sorted),
+        # not an arbitrary subset.
+        kept_grades = [c["grade"] for c in result.accumulated if c["document_id"] == "d1"]
+        self.assertEqual(kept_grades, [9, 8, 7, 6])
+
+
 if __name__ == "__main__":
     unittest.main()

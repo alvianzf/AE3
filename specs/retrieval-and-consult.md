@@ -159,7 +159,13 @@ actually worded — found live, 2026-11-30: real answers going missing
 despite the source genuinely being in the library, with no second
 attempt from a different angle before the pipeline gave up. Costs one
 extra string in the already-batched embed call and one extra (cheap,
-no-ANN-index) pgvector query — no new LLM reasoning call. It returns a
+no-ANN-index) pgvector query — no new LLM reasoning call. The merged
+result is then capped to `cfg.traversal_max_chunks_per_document_final`
+chunks per document (applied after the trust-sort, so each document's
+highest-trust chunks survive) — found live, 2026-11-30: with no cap here
+(deep_research has one, general_lookup didn't), a real benchmark run
+returned 5 of 15 chunks from a single document, crowding out the
+cross-document coverage a real answer often needs. It returns a
 `TraversalResult` shaped identically to the deep_research path
 (`depth_reached=0, stopped_reason="general_lookup"`, empty `path_log`)
 so every downstream consumer (Reasoner, Checker, the SSE result builder)
@@ -195,6 +201,18 @@ path). Key points as the prompt currently reads:
 - If nothing in the context supports an answer, the entire response must
   be one short sentence saying so — no padding, no explaining what the
   context does cover instead.
+- **Never lead with absence.** That one-sentence refusal is only for
+  when there's genuinely nothing to reason from — the prompt now
+  explicitly forbids opening an otherwise-substantive answer with "the
+  context doesn't state X" before getting to what it does state. Found
+  live, 2026-11-30, benchmarking the app's answer against plain Claude on
+  the same question: the model opened with "Nothing in this library
+  directly states a typical cause..." and only then gave a real,
+  substantive synthesis — the refusal sentence smuggled in as a framing
+  device for an answer that didn't need it. Caveats now belong after the
+  substance, qualifying a real answer, never as the opening frame in
+  place of one. `LIBRARY_CHAT_SYSTEM` (below) got the identical
+  instruction.
 - Multi-passage synthesis is explicitly allowed when passages "read
   together ... establish the answer or support a reasonable inference."
 - Grade/trust: every source is eligible regardless of score; a lower-
@@ -352,6 +370,17 @@ the library: full explanatory prose, natural structure, no artificial
 terseness, no fixed consultation sections — same citation/anti-
 fabrication discipline (cite everything, no filling gaps from general
 knowledge), just without the consult-flavored output shape.
+
+Found live, 2026-11-30, benchmarking this exact path's answer against
+plain Claude on the same question: `LIBRARY_CHAT_SYSTEM` had never
+gotten the "reasonable clinical inference" loosening `REASONER_SYSTEM`
+got — it still said to refuse "rather than constructing an answer by
+inference," a stricter standard than the consult path for the same
+underlying retrieval, likely the larger contributor to that benchmark's
+thin answer. Now mirrors `REASONER_SYSTEM`: allows ordinary inference
+from stated facts, still forbids inventing a new fact, and (same fix as
+`REASONER_SYSTEM`) no longer leads an otherwise-substantive answer with
+a sentence about what the evidence doesn't cover.
 
 The Checker call here passes `""` as `patient_context_text` (not
 `patient.as_query_text()`) — passing the neutral patient's "Client:

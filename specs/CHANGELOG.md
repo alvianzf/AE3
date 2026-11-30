@@ -1,5 +1,41 @@
 # Specs changelog
 
+## 2026-11-30 — Retrieval depth/breadth + chunk quality + anti-hedging (RAG follow-up)
+
+Same benchmark that surfaced the Checker meta-commentary issue below also
+surfaced three more weaknesses, all addressed in this pass:
+
+- **Reasoner over-hedging.** The live answer opened with "Nothing in this
+  library directly states a typical cause..." before a real, substantive,
+  well-cited answer — the existing one-sentence-total-refusal rule
+  misapplied as an opening disclaimer. Both `REASONER_SYSTEM` and
+  `LIBRARY_CHAT_SYSTEM` now explicitly forbid leading with absence: that
+  refusal is only for when there's genuinely nothing to reason from; any
+  answer with real substance leads with its strongest supported
+  conclusion, caveats after. `LIBRARY_CHAT_SYSTEM` also never got the
+  "reasonable clinical inference" loosening `REASONER_SYSTEM` already had
+  (specs/v16/01) — it still forbade inference outright, a stricter
+  standard than consult for the same retrieval. Fixed to match.
+  See specs/retrieval-and-consult.md's Reasoner / "Ask the Library"
+  sections.
+- **Chunk quality for slide-deck sources.** Retrieved chunks from a
+  slide-deck PDF were full of a copyright line repeated once per slide,
+  diluting real content within each chunk's size budget. New
+  `ingestion_pipeline.strip_repeated_boilerplate()` drops any line
+  recurring verbatim across a third or more of a multi-page source's
+  pages, before chunking — a no-op for book-style sources. Wired into
+  every multi-page chunking call site. See specs/ingestion.md. Note:
+  this only affects future ingests — already-ingested library documents
+  would need re-ingestion to benefit, a separate decision given the
+  cost/time of re-uploading existing sources.
+- **Retrieval depth/breadth.** `general_lookup.lookup()` had no
+  per-document cap on its merged results, unlike `deep_research` — a
+  real benchmark run returned 5 of 15 chunks from one document. Now
+  capped at `cfg.traversal_max_chunks_per_document_final` per document,
+  applied after the existing trust-sort so each document's highest-trust
+  chunks survive. See specs/retrieval-and-consult.md's general_lookup
+  section.
+
 ## 2026-11-30 — Checker: stop flagging meta-commentary as "unsupported"
 
 Found live while benchmarking the app's live RAG answer against plain Claude

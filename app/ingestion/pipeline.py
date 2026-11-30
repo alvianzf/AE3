@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
@@ -521,6 +522,46 @@ def suggest_entity_merges(names: list[str]) -> list[dict]:
     return groups
 
 
+def strip_repeated_boilerplate(pages: list[tuple[int | None, str]]) -> list[tuple[int | None, str]]:
+    """Drops lines that recur verbatim across a third or more of a
+    multi-page source's pages — running headers/footers, copyright
+    lines, slide-template chrome — before chunking ever sees them.
+
+    Found live, 2026-11-30, benchmarking the app's answer against plain
+    Claude on the same question: the real retrieved chunks for a slide-
+    deck source (a PDF export of lecture slides, not a book) were full of
+    "©2025 Precision Analytical Inc." repeated once per slide, bare page
+    numbers, and template chrome interleaved with the real content —
+    store.chunk_pages() packs paragraphs (its unit is text between blank
+    lines) up to chunk_size with no idea that a given line is boilerplate
+    rather than content, so a slide's genuinely short bullet list ends up
+    diluted by the same repeated copyright line appearing in almost every
+    chunk from that document. That thins out how much actual clinical
+    content fits in the chunk_size budget and gives the Reasoner
+    fragments to describe instead of substance to synthesize from.
+
+    Only lines that repeat across *many distinct pages* are touched — a
+    line genuinely worth stating once per page in real prose essentially
+    never also repeats verbatim word-for-word on a third of a document's
+    other pages, so this doesn't risk cutting real content, only template
+    chrome. A book-style source with few/no repeated pages is a no-op
+    (the threshold is never met), so this is safe to run unconditionally
+    rather than only for a detected "slide deck" filetype."""
+    if len(pages) < 4:
+        return pages
+    page_line_sets = [set(ln.strip() for ln in text.split("\n") if ln.strip()) for _, text in pages]
+    counts = Counter(line for lines in page_line_sets for line in lines)
+    threshold = max(3, len(pages) // 3)
+    boilerplate = {line for line, n in counts.items() if n >= threshold and len(line) < 200}
+    if not boilerplate:
+        return pages
+    cleaned = []
+    for page_no, text in pages:
+        kept_lines = [ln for ln in text.split("\n") if ln.strip() not in boilerplate]
+        cleaned.append((page_no, "\n".join(kept_lines)))
+    return cleaned
+
+
 def ingest(*, text: str, filename: str, kind: str, origin: str,
           pages: list[tuple[int | None, str]] | None = None,
           original: tuple | None = None) -> dict:
@@ -550,7 +591,7 @@ def ingest(*, text: str, filename: str, kind: str, origin: str,
             read_source, text, filename, kind, origin,
             known_topics=facets["topics"], known_folders=facets["folders"])
 
-        passages = store.chunk_pages(pages or [(None, text)])
+        passages = store.chunk_pages(strip_repeated_boilerplate(pages) if pages else [(None, text)])
         if not passages:
             raise ValueError("Source produced no passages after chunking.")
         embeddings = get_client(Role.EMBEDDER).embed([p["text"] for p in passages])

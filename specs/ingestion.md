@@ -55,7 +55,23 @@ For a given source (file, pasted text, or a scraped URL):
    summary, and grade each time, and near-impossible to spot later in the
    library.
 2. **Chunking.** `store.chunk_pages()` (in `app/graph/store.py`, kind- and
-   schema-agnostic) splits the joined pages into passages.
+   schema-agnostic) splits the joined pages into passages. Before this runs,
+   `ingestion_pipeline.strip_repeated_boilerplate()` drops any line that
+   recurs verbatim across a third or more of a multi-page source's pages
+   (running headers/footers, copyright lines, slide-template chrome) —
+   found live, 2026-11-30, benchmarking the app's answer against plain
+   Claude: real retrieved chunks from a slide-deck PDF were full of a
+   copyright line repeated once per slide, diluting how much real content
+   fit in each chunk's `chunk_size` budget. A no-op for a book-style source
+   with few/no repeated pages, so it runs unconditionally for every
+   multi-page source rather than only ones detected as "slide decks." Wired
+   into every page-chunking call site that handles a real multi-page
+   source: the shared-library pipeline (`ingestion/pipeline.py`'s
+   `ingest()`), the staged-ingestion review queue's promotion path
+   (`main.py`'s `_run_staged_ingest_job`), and per-client vault document
+   uploads (`main.py`'s lab-panel/document upload). Not applied to
+   single-page text (questionnaire responses) — the length-3-page floor
+   already makes it a no-op there.
 3. **Reader call → source card.** `read_source()` in
    `app/ingestion/pipeline.py` sends a bounded sample of the text (see
    `_reader_sample()` — beginning + middle + end, not a head-truncate, so a

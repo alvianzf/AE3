@@ -85,6 +85,26 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # cited) ahead of a lower-trust one for the same question, same
     # reasoning as GraphTraversalRetriever's own sort.
     accumulated.sort(key=lambda c: c["grade"], reverse=True)
+    # Found live, 2026-11-30: unlike deep_research (which caps chunks per
+    # document via main.py's _cap_chunks_per_document, applied to its
+    # final accumulated context), general_lookup had no such cap at all —
+    # a single well-matching document could take most of the top_k
+    # budget, crowding out the cross-document coverage a real answer
+    # often needs (a real benchmark run returned 5 of 15 chunks from one
+    # document). Capped here, at the source, so every caller of lookup()
+    # (consult, turbo's verification search, Ask the Library) benefits
+    # without each call site needing its own cap. Applied after the
+    # trust-sort above, so this keeps each document's highest-trust
+    # chunks, not an arbitrary subset.
+    per_doc_count: dict[str, int] = {}
+    capped = []
+    for c in accumulated:
+        doc_id = c["document_id"]
+        if per_doc_count.get(doc_id, 0) >= cfg.traversal_max_chunks_per_document_final:
+            continue
+        per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
+        capped.append(c)
+    accumulated = capped
     return TraversalResult(
         accumulated=accumulated, path_log=[], depth_reached=0,
         stopped_reason="general_lookup", usage=query_usage,

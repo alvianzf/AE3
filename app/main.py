@@ -564,7 +564,7 @@ def _run_ingest(
             known_folders=None if owner_practitioner_id else facets["folders"])
 
         on_progress("chunking")
-        passages = store.chunk_pages(pages)
+        passages = store.chunk_pages(ingestion_pipeline.strip_repeated_boilerplate(pages))
 
         if not pre_write_check():
             raise HTTPException(409, {
@@ -4799,7 +4799,7 @@ def _save_uploaded_file(
     # upload, same reasoning as the extraction try/except above.
     if extraction_status == "done":
         try:
-            chunks = store.chunk_pages(pages)
+            chunks = store.chunk_pages(ingestion_pipeline.strip_repeated_boilerplate(pages))
             texts = [c["text"] for c in chunks]
             embeddings = get_llm_client(LLMRole.EMBEDDER).embed(texts)
             vault.save_client_document_chunks(
