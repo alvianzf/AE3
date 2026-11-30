@@ -1,0 +1,14 @@
+/* The sticky header would otherwise cover the section an in-page
+   anchor lands on. */
+html { scroll-behavior: smooth; }
+section[id] { scroll-margin-top: 4.5rem; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* PublicNav.svelte only ever renders .mobile-sheet while the drawer is
+   open, so its compiled rule is an unconditional `display: flex`. This
+   theme instead ships the markup once and toggles [hidden] -- and a bare
+   `display: flex` beats the browser's `[hidden] { display: none }`, so
+   without these two rules the drawer renders inline on every page, on
+   desktop included (caught by a screenshot diff: +269px of page height). */
+.mobile-sheet[hidden] { display: none !important; }
+@media (min-width: 761px) { .mobile-sheet { display: none !important; } }
