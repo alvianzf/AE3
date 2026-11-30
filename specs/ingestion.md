@@ -1,10 +1,16 @@
 # Ingestion
 
+## Overview
+
 How a source document becomes part of the system. There are three distinct
 upload entry points, and only two of them feed the shared knowledge graph —
 keeping that distinction straight matters, because the per-client upload path
 below is a separate, simpler system that looks similar on the surface but
 writes nowhere near Neo4j or pgvector.
+
+See [api-specs.md](api-specs.md)'s "Admin Portal — Library" and
+per-client-upload sections for every route's exact request/response
+shape — not repeated here.
 
 ## The three entry points
 
@@ -315,6 +321,168 @@ Both report progress via `GET /api/maintenance/status` (so a reloaded page
 can reattach to an already-running job) and can be stopped via
 `POST /api/maintenance/stop`. `specs/v15/16` has the SSE/UI wiring in detail;
 current code matches it.
+
+## Technical Specs
+
+- **Modules.** `app/ingestion/pipeline.py` — the CLI pipeline (`ingest()`),
+  the Reader call (`read_source()`, `READER_SCHEMA`/`READER_SYSTEM`), KG
+  extraction (`extract_graph()`, `KG_BUILDER_SCHEMA`/`KG_BUILDER_SYSTEM`),
+  boilerplate stripping (`strip_repeated_boilerplate()`), embedding-text
+  shaping (`chunk_embedding_text()`, `generate_chunk_context()`), and entity
+  merge suggestions (`suggest_entity_merges()`). `app/graph/store.py` —
+  `chunk_pages()` (schema-agnostic passage splitting), `ingest_document()`
+  (the one write that lands Document+Chunk+Entity+relationships together),
+  `rechunk_document()` (in-place re-chunk under an existing `document_id`).
+  `app/main.py` — `_run_ingest()` (the HTTP-path duplicate of `ingest()`'s
+  orchestration, see "Two parallel pipeline implementations" above),
+  `_run_staged_ingest_job()` (staged-queue promotion), `_save_uploaded_file()`
+  (per-client vault upload, a separate system). `app/ingestion/queue.py` —
+  the bounded worker pool staged-ingestion jobs run on. `app/originals.py` —
+  archived original files, read back by `scripts/reingest_library.py`.
+  `app/retrieval/pgvector_store.py` — `save_chunk_embeddings()`, the mirror
+  write.
+- **Control flow (shared-library path).** Duplicate check (`content_hash`)
+  → chunk (`chunk_pages`, after `strip_repeated_boilerplate`) → Reader call
+  and chunk+embed run concurrently (`ThreadPoolExecutor`, 2 workers — the
+  Reader's card is only consumed once writing starts) → per-chunk context
+  generation (`generate_chunk_context()`, concurrent, 8 workers) feeds
+  `chunk_embedding_text()` before the embed call → per-passage KG extraction
+  (`extract_graph()`, concurrent, 8 workers) → `store.ingest_document()`
+  (one Neo4j write) → `pgvector_store.save_chunk_embeddings()` (the mirror,
+  best-effort).
+- **External services.** `Role.READER`, `Role.GRAPH_BUILDER`,
+  `Role.EMBEDDER`, `Role.CHECKER` (consolidate only) — see
+  [architecture.md](architecture.md) for provider/model routing. Postgres
+  (`core_store` for job status, `chunk_embeddings` for the mirror) and
+  Neo4j (the graph itself) — both required; neither is optional
+  infrastructure for this domain.
+
+## Functional Requirements
+
+- An exact re-upload (same `content_hash`) is rejected with a 409 before any
+  LLM call runs, never silently re-ingested (`store.find_by_hash()`).
+- A multi-page source has lines repeated verbatim across a third or more of
+  its pages stripped before chunking (`strip_repeated_boilerplate()`);
+  single-page text is never affected (the length-3-page floor makes it a
+  no-op).
+- Every chunk's embedding input is anchored by either a real LLM-written
+  context sentence (`generate_chunk_context()`, when it succeeds) or the
+  cleaned source filename (when it doesn't, or wasn't asked for) — never
+  the bare chunk text alone.
+- A document classified `marketing`/`administrative` (by `READER_SYSTEM`'s
+  own judgment, or a filename/title/summary keyword match) has its grade
+  capped at 3 and any `DISALLOWED_CLINICAL_TAGS_FOR_NON_CLINICAL` topic
+  stripped, regardless of what the Reader call itself returned.
+- A passage classified marketing/administrative/conversational contributes
+  no entities or relationships to the graph (`KG_BUILDER_SYSTEM`'s own
+  instruction, backstopped by `extract_graph()`'s
+  `DISALLOWED_GENERIC_ENTITIES` filter applied regardless of model output).
+- Embedding failure fails the whole ingest (502) — a document with no
+  embeddings is invisible to seed search entirely, so there is no
+  acceptable half-written state for this step.
+- A single passage's KG-extraction failure is caught, logged, and excluded
+  from that passage only — it never aborts the document or discards other
+  passages' already-extracted entities.
+- `store.ingest_document()`'s Neo4j write and
+  `pgvector_store.save_chunk_embeddings()`'s mirror write happen for every
+  shared-library ingest, through both the CLI and HTTP paths identically
+  (the historical CLI-only-missing-the-mirror gap is closed — see the
+  dated note above).
+- A document's chunks can be replaced in place
+  (`store.rechunk_document()`) without minting a new `document_id`,
+  preserving every past citation of the old one — distinct from the
+  upload "replace" path (`_ingest_pages` with `replaces=`), which always
+  mints a new id.
+- `grade`/`min_grade` never excludes a document or chunk from being
+  retrieved by any retrieval path — it is a sort/trust signal only (see
+  "Grading" above).
+- A private document (`is_private=True`) is invisible to every
+  practitioner without an explicit grant
+  (`core_store.get_accessible_document_ids()`), enforced identically by
+  every document-listing and retrieval call site.
+- A running or queued staged-ingestion job can be cancelled and the
+  cancellation is honored promptly — checked before embedding, after
+  chunking, per-iteration during graph extraction (cancelling remaining
+  futures), and immediately before the Neo4j write — not only at job
+  start.
+
+## Non-Functional Requirements
+
+- **Concurrency.** Per-passage KG extraction and per-chunk context
+  generation both run at `ThreadPoolExecutor(max_workers=8)` — a plain
+  default, not tuned against a real provider rate limit; lower it if a
+  large document ever triggers 429s. Reader + chunk/embed run at 2 workers
+  (there are only two independent branches). Staged-ingestion jobs across
+  the whole system are capped by `cfg.ingestion_concurrency`
+  (`INGESTION_CONCURRENCY` env var, default `1` — see
+  `app/ingestion/queue.py`), replacing an earlier unbounded
+  `BackgroundTasks` approach that risked an OOM under multiple large
+  concurrent uploads.
+- **Reliability/degradation.** Per-passage KG extraction and per-chunk
+  context generation both degrade gracefully on failure (empty
+  entities/relationships; empty context blurb falling back to the
+  filename anchor) rather than failing the document. Embedding failure is
+  the one step that *does* fail the whole ingest, by design (see Functional
+  Requirements above). The pgvector mirror write is wrapped in its own
+  try/except, logged-only on failure — Neo4j is the source of truth, and a
+  temporarily General-Lookup-invisible document is a smaller problem than
+  losing the ingest outright.
+- **Idempotency.** `content_hash` dedup makes a byte-identical re-upload a
+  409, not a duplicate write, checked before any LLM call runs (cost
+  control as much as data-quality control).
+- **LLM call timeouts.** Every chat call (Reader, KG-builder, consolidate's
+  Checker call) is bounded by `_CHAT_TIMEOUT_SECONDS` = 90s
+  (`app/clients/llm_client.py`) — a hung provider call can't stall an
+  ingestion job indefinitely.
+- **Privacy.** A private document's content and even its existence are
+  excluded from every document-listing/retrieval call site unless the
+  requesting practitioner has an explicit grant — there is no "private but
+  discoverable" state.
+- **Cost awareness.** The two optional-cost steps added 2026-11-30
+  (`generate_chunk_context()`, one `Role.GRAPH_BUILDER` call per chunk) are
+  deliberately NOT wired into the two per-client vault upload paths
+  (interactive, latency-sensitive, one client's own files) — only the
+  shared-library path and the maintenance re-ingest script pay this cost.
+
+## Data Model
+
+**Neo4j** (the graph of record for the shared library):
+
+- `(:Document {id, title, filename, kind, origin, grade, source_card_summary,
+  ingested_at, content_hash, body, topics, author, published, reference,
+  page_count, char_count, passage_count, folder_path, is_private,
+  owner_practitioner_id, doc_type, uploaded_by})` — `content_hash` and `id`
+  are both unique (idempotency + addressability).
+- `(:Chunk {id, text, chunk_index, page_start, page_end, embedding})` —
+  `embedding` is a plain list of floats stored as a node property, not a
+  Neo4j vector index (the pgvector mirror below is what General Lookup
+  actually queries).
+- `(:Entity {id, name, type})` — `name` is the dedup/merge key
+  (`MERGE (e:Entity {name: ...})`); `id`/`type` are only set `ON CREATE`.
+- Relationships: `(doc)-[:HAS_CHUNK]->(chunk)`,
+  `(chunk)-[:NEXT_CHUNK]->(chunk)` (one per consecutive pair, by
+  `chunk_index`, written by `_link_chunks_in_order()`),
+  `(chunk)-[:MENTIONS]->(entity)`, and typed entity-entity relationships
+  (e.g. `TREATS`, `CAUSES` — sanitized, grouped-by-type UNWIND writes via
+  `_upsert_relationships()`, one query per distinct type per document, not
+  one per relationship).
+
+**Postgres** (`chunk_embeddings`, the pgvector mirror — see
+[architecture.md](architecture.md) for why both stores exist):
+
+| column | type | notes |
+|---|---|---|
+| `chunk_id` | `TEXT` (PK) | `f"{document_id}:{i}"` |
+| `document_id` | `TEXT NOT NULL` | |
+| `document_title` | `TEXT NOT NULL` | |
+| `grade` | `INTEGER NOT NULL` | sort signal only, see Grading above |
+| `text` | `TEXT NOT NULL` | stored chunk text — never the embedding-only anchor |
+| `page_start` / `page_end` | `INTEGER` | |
+| `embedding` | `vector(cfg.embedding_dimensions)` | no ANN index yet — exact scan, confirmed still fast at the current corpus size (see retrieval-and-consult.md's latency audit) |
+| `is_private` | `BOOLEAN NOT NULL DEFAULT FALSE` | added via migration, not the original `CREATE TABLE` |
+| `folder_path` | `TEXT NOT NULL DEFAULT ''` | mirrors `Document.folder_path` |
+| `topics` | `TEXT[] NOT NULL DEFAULT '{}'` | mirrors `Document.topics` |
+| `text_fts` | `tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED` | GIN-indexed, computed once at write time not per query |
 
 ## Uncertain / worth double-checking in final assembly
 

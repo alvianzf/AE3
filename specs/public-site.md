@@ -108,18 +108,13 @@ success. Backend-side, a new practitioner lands in `status = "pending"`
 does not immediately produce a working login, matching the directory's own
 `status == "approved"` filter.
 
-**Flag for the assembly/engineering pass**: `app/main.py` currently defines
-only `GET /api/practitioners` and a `QUERY`-method variant on that path
-(lines ~2204–2228) — there is **no `POST /api/practitioners` handler** in
-the current backend. The admin-create endpoint's own docstring
-(`admin_create_practitioner`, ~line 2496) refers to "public signup (POST
-/api/practitioners)" as if it exists, and the frontend
-(`web/src/routes/(public)/join/+page.svelte`) does POST there — but no
-matching route was found anywhere in `app/main.py` (this is the only file
-defining routes; there's no router split). As it stands, submitting the
-`/join` form would 405. This may be a real regression worth a live check
-before calling the signup flow "working" in any assembled doc — I did not
-find a renamed or relocated handler anywhere else in `app/`.
+`POST /api/practitioners` (`app/main.py`'s `public_create_practitioner`)
+now exists and backs this form — it was missing for an unknown period
+(every `/join` submission 405'd; see that handler's own "found live,
+2026-11-30" docstring) and has since been added. Lands in
+`core_store.create_practitioner_pending` (`status = "pending"`, no
+auto-approve, unlike the admin-create route), matching the directory's
+`status == "approved"` filter.
 
 ## No client accounts
 
@@ -168,17 +163,105 @@ auth table a client ever presents credentials against.
 
 ## Flags for the final assembly pass
 
-1. **`POST /api/practitioners` appears to be missing** (see "Practitioner
-   signup" above) — the one finding in this file I'd call a likely real
-   bug rather than a doc-vs-code mismatch. Worth a quick live/test check
-   before any assembled doc states practitioner signup "works."
-2. **The pivot left two visual systems and a set of orphaned-but-live
+1. **The pivot left two visual systems and a set of orphaned-but-live
    routes** (`/practitioners`, `/coach/[id]`, `/pricing`, `/join`,
    presumably `/login`/`/account` too). This is a deliberate, acknowledged
    in-progress state per `FHC-HOMEPAGE-SPEC.md` §8, not a bug — but any
    consolidated spec describing "the public site" as one coherent thing
    should make the split explicit rather than silently describing only the
    new homepage or only the old marketplace pages.
-3. `sitemap.xml` and `llms.txt` both still reference orphaned marketplace
+2. `sitemap.xml` and `llms.txt` both still reference orphaned marketplace
    pages as if they were primary — low-priority copy cleanup, not a
    functional bug.
+
+## Technical Specs
+
+- **Routes**: the `(public)` SvelteKit route group — `/`, `/practitioners`,
+  `/coach/[id]`, `/pricing`, `/join` (+ `/join/submitted`), `/privacy`,
+  `/terms`. Backend endpoints are listed in `specs/api-specs.md`'s
+  "Public Site" section — this file doesn't restate their wire shapes.
+- **Shared components**: `PublicNav.svelte`, `PublicFooter.svelte`,
+  `Seo.svelte` (meta/OG/Twitter tags), `$lib/seo`'s `jsonLdScript`
+  (inline JSON-LD).
+- **Build-time generation**: `web/src/routes/sitemap.xml/+server.ts`
+  renders at build time (adapter-static — no runtime server), fetching
+  the live `GET /api/practitioners` list at that point to list approved
+  practitioners' `/coach/{id}` pages.
+- **Pricing source of truth**: `/pricing`'s feature list is checked
+  against `auth.require_pro_practitioner`'s actual gating rather than
+  copy invented separately; the dollar amount itself lives in Stripe
+  config (`app/config.py`'s `stripe_price_id_pro`), not in page copy.
+
+## Functional Requirements
+
+- `/practitioners` must list only `status == "approved"` practitioners
+  (`list_practitioners_public`) and must log a `profile_view_events`
+  row per card rendered.
+- `/coach/[id]` must 404 (not render a stale/pending profile) for any
+  practitioner whose `status != "approved"` at request time
+  (`get_practitioner_public`).
+- The per-practitioner contact form (`POST /api/practitioners/{id}/
+  contact`) must re-check the practitioner is still `approved` at
+  submit time — not just at page render — so a prerendered profile
+  page can't keep delivering messages to someone since suspended or
+  rejected.
+- The per-practitioner contact form and the site-wide `/contact` form
+  write to two genuinely different destinations: the former to that
+  practitioner's own `contact_form_submissions` rows, the latter to
+  the audit log only (`core_store.log`) — a submission to one must
+  never appear in the other's inbox.
+- `POST /api/practitioners` (public signup) must create the
+  practitioner in `status = "pending"`, never auto-approved, and must
+  reject (409) an email that already belongs to an existing
+  practitioner.
+- Signup must reject (400) a request missing `name`, `email`, or
+  `password`, and must enforce `auth.check_email_format` /
+  `auth.check_password_strength` on the submitted values.
+
+## Non-Functional Requirements
+
+- **No rate limiting anywhere on this site's write endpoints** — public
+  signup, the per-practitioner contact form, and the site-wide contact
+  form all accept unlimited anonymous submissions; no `slowapi`/rate-
+  limit middleware exists anywhere in `app/main.py`. A real gap for a
+  publicly reachable, unauthenticated write surface, not a vague
+  concern — worth closing before this site sees real traffic volume.
+- **Inconsistent input validation between the two contact forms**: the
+  site-wide form (`site_contact`) validates the submitted email via
+  `auth.check_email_format`; the per-practitioner form
+  (`contact_practitioner`) does not validate `email` at all beyond
+  Pydantic's plain `str` typing. Same inconsistency class as the
+  rate-limiting gap above — not fixed here, just made explicit instead
+  of silently undocumented.
+- **SEO/GEO**: `sitemap.xml` is prerendered at build time only — a
+  newly-approved practitioner's `/coach/{id}` page won't appear in it
+  until the next build, the same staleness window the directory
+  listing itself already accepts. `robots.txt` explicitly allow-lists
+  named AI crawlers (GPTBot, ChatGPT-User, ClaudeBot, Claude-User,
+  anthropic-ai, PerplexityBot, Google-Extended, CCBot) and references a
+  second sitemap (`sitemap_index.xml`) that has no handler — a
+  dangling reference, not a functional failure (crawlers ignoring a
+  404'd sitemap reference degrade gracefully).
+- **Privacy**: no client accounts exist on this site at all (see "No
+  client accounts" above) — there's no client PII to protect here by
+  construction, only what a prospective practitioner or a contact-form
+  sender submits voluntarily.
+
+## Data Model
+
+This domain owns no tables of its own — it reads/writes into tables
+`specs/auth-and-accounts.md` and `specs/admin-portal.md` already
+document in full:
+
+- **`practitioners`** (`app/core_store.py`) — read by the directory
+  (`status`, `accepting_new_clients`, bio/specialties/languages
+  fields) and written by signup (`create_practitioner_pending`) and
+  the photo-upload follow-up (`update_practitioner_profile`).
+- **`contact_form_submissions`** — written by `contact_practitioner`,
+  `practitioner_id`-scoped; read back only from that practitioner's
+  own inbox (outside this domain's own UI).
+- **`client_directory`** — explicitly *not* an auth table: a routing
+  pointer only (email → which practitioner's vault schema), confirming
+  "no client accounts" above at the data-model level too.
+- **Audit log** (`core_store.log`) — the site-wide contact form's only
+  destination; no dedicated table.

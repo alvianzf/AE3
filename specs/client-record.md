@@ -7,6 +7,132 @@ Record tab that renders all of it, and the Consult Draft Editor's saved
 documents. See `specs/retrieval-and-consult.md` for how this data feeds
 retrieval (`app/patient/context.py`).
 
+## Technical Specs
+
+- **Isolation**: one Postgres schema per Pro practitioner (`vault_<id>`,
+  `app/db.py`'s `vault_schema_name()`/`vault_connection()`) — every
+  table in this domain lives inside that schema, not the shared core
+  store, so one practitioner's clients' clinical data is never in the
+  same table as another's. `ensure_schema()`/`ensure_schema_by_name()`
+  (`app/vault.py`) apply the DDL idempotently, the latter used by
+  `app/main.py`'s boot-time repair loop for a vault schema whose owning
+  practitioner row is missing/stale.
+- **Write paths**: `app/main.py`'s `_save_uploaded_file()` (shared by
+  direct upload and the chunked-upload complete step) is the single
+  entry point that turns an uploaded file into a `record_entries` row;
+  `POST /api/me/clients/{client_id}/entries` is the manual-entry path.
+  See `specs/api-specs.md` for both routes' full request/response shape.
+- **Background classification**: `app/reasoning/document_insights.py`'s
+  `classify_document()` (one `Role.CHECKER` call) and `app/reasoning/
+  clinical_state.py`'s `extract_lab_markers()`/`update_lab_state()` (one
+  `Role.CHECKER` call) both run via `app/main.py`'s `BackgroundTasks`,
+  scheduled from `_save_uploaded_file()`, never inline in the upload
+  request — an upload's HTTP response never waits on an LLM call.
+- **Per-client retrieval**: `client_document_chunks` (pgvector, this
+  domain's own small vector store, distinct from the shared library's
+  `chunk_embeddings`) lets `app/patient/context.py` pull only the
+  passages relevant to the current question out of a long-term client's
+  years of uploaded files, instead of concatenating full text into
+  every prompt.
+- **Consult Draft Editor**: `reasoner.generate_session_document()`
+  (`app/reasoning/reasoner.py`) is the one generation path, called from
+  two different places (`_auto_draft_session_documents()` at session
+  start, `me_draft_document` for practitioner-triggered "Ask AI")  with
+  different downstream handling — see the "Consult Draft Editor" section
+  below for why. `app/pdf_tidy.py` + `playwright`-driven headless
+  Chromium render the PDF export.
+
+## Functional Requirements
+
+- Every successfully-extracted uploaded file produces exactly one
+  `record_entries` row (`kind="lab"` or `kind="document"`), not just
+  lab-classified ones; a file whose extraction fails still produces a
+  minimal `document` entry so the upload stays visible in Record.
+- `session_summary`-kind entries can only be written by
+  `_summarize_and_save_session`/`reasoner.summarize_session` — the
+  manual add-entry form and `get_patient_context()`'s retrieval-shaping
+  context both explicitly exclude this kind.
+- Deleting a `document`-kind entry (`vault.delete_entry()`) must also
+  delete the backing file's bytes, its `client_document_chunks` rows,
+  and its `uploaded_files` row — no orphaned, still-downloadable file
+  left behind.
+- A `lab` entry's marker extraction (`update_lab_state`) must run
+  against the entry's full text, never the 400-char excerpt stored as
+  the record-entry pointer, since a whole panel's later markers would
+  otherwise be cut off.
+- `client_clinical_state` is disposable and rebuildable — `record_
+  entries` is always the source of truth. `scripts/
+  reconcile_clinical_state.py`'s from-scratch rebuild must never write
+  anything; a mismatch against the live table is reported, not
+  auto-corrected, so a drift is caught by a human rather than silently
+  papered over.
+- One `clinician_note` and one `client_report` document exist per
+  session (`UNIQUE(session_id, kind)`) — never more than one of each.
+  A genuine `draft` → `final` transition (not an autosave that happens
+  to land while already final) must trigger `clinical_patterns.
+  extract_and_save_patterns()`.
+- `me_draft_document`'s streamed draft must never be saved directly to
+  `session_documents` — its text still carries raw `[N]` citation
+  markers that only the TipTap editor (client-side) resolves before the
+  normal `PUT` save path runs.
+
+## Non-Functional Requirements
+
+- **Privacy**: clinical data physically isolated per practitioner at
+  the schema level (`vault_<id>`), not just row-level filtering — a
+  query against the wrong vault schema simply has no rows to leak,
+  rather than relying on every call site remembering a `WHERE
+  practitioner_id = ...` clause.
+- **Reliability**: both background AI calls (`classify_document()`,
+  `update_lab_state()`/`extract_lab_markers()`) never raise past their
+  own boundary — a failure leaves `ai_doc_type NULL` or
+  `client_clinical_state` unchanged (stale, not corrupted), and the
+  underlying `record_entries` row is written either way. Extraction
+  failure on upload never blocks the upload itself.
+- **Performance**: `GET /api/me/clients/{client_id}/record` is one
+  combined server-side join (`vault.get_client_record()`) rather than
+  the frontend firing three separate requests and merging client-side.
+  PDF export caches its Claude-tidied HTML (`session_documents.
+  pdf_html`/`pdf_source_hash`, keyed by a hash of `content`) so an
+  unchanged document never re-spends a Claude call on repeat downloads.
+- **Consistency**: `client_clinical_state`'s trend computation
+  (`_compute_trend()`) uses a tolerance of 2% of the prior value or
+  0.01 absolute, whichever is larger, specifically to avoid reporting
+  measurement noise as a real rising/falling trend.
+
+## Data Model
+
+All tables below live in each practitioner's own `vault_<id>` Postgres
+schema (`app/vault.py`'s `_SCHEMA_DDL`/`_vector_schema_ddl()`).
+
+- **`record_entries`**: `id, client_id, kind, content, created_at,
+  session_id`. Indexed on `(client_id, created_at)`.
+- **`client_clinical_state`**: `id, client_id, label, display_label,
+  value, unit, reference_range, flag, trend, valid_from, valid_to,
+  source_entry_id, created_at`. Indexed on `(client_id, label) WHERE
+  valid_to IS NULL` (the "current value" partial index).
+- **`session_documents`**: `id, session_id, client_id, kind, status,
+  content, updated_at, pdf_html, pdf_source_hash`. `UNIQUE(session_id,
+  kind)`. Indexed on `(client_id, updated_at)`.
+- **`session_assets`**: `id, session_id, client_id, filename,
+  created_at`. Indexed on `session_id`.
+- **`uploaded_files`**: `id, client_id, original_name, media_type,
+  storage_path, uploaded_at, extracted_text, extraction_status,
+  category, ai_doc_type, ai_summary, ai_highlights_json,
+  ai_classified_at, record_entry_id`. Indexed on `(client_id,
+  uploaded_at)`.
+- **`client_document_chunks`** (pgvector): `id, client_id, file_id,
+  file_name, chunk_index, text, embedding vector(cfg.
+  embedding_dimensions)`. Indexed on `client_id`.
+- **`intake_notes`**: `client_id, theme, note, updated_at` —
+  `PRIMARY KEY (client_id, theme)`.
+- **`wearable_connections`** / **`wearable_data_points`**: present in
+  the schema (`id/client_id/provider/status/connected_at` and
+  `id/client_id/provider/metric/value/recorded_at` respectively) but no
+  live write/read path was found reachable from `main.py` or the
+  frontend in this pass — treat as not-yet-wired schema, not a live
+  feature, until verified otherwise.
+
 ## `record_entries` (`app/vault.py`)
 
 Every per-practitioner vault (one Postgres schema per Pro practitioner,

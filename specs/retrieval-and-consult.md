@@ -636,6 +636,129 @@ findings"). It is never a fact source about any specific client — the
 Reasoner/Checker prompts don't treat it as citable evidence the way a
 real knowledge-base chunk is.
 
+## Technical Specs
+
+- **Entry points**: `POST /api/me/consult` (`app/main.py`'s `me_consult`,
+  SSE stream) and the "Ask the Library" library-chat equivalent — see
+  `specs/api-specs.md` for the full request/response/SSE-event shape;
+  this file covers the pipeline behind them, not the wire contract.
+- **Retrieval paths**: `app/retrieval/general_lookup.py` (`lookup()` —
+  decompose → form-query → dual-embed → three-way pgvector search →
+  rerank → per-document cap) and `app/retrieval/traversal.py` (
+  `GraphTraversalRetriever.retrieve_streaming()` — seed via
+  `app/retrieval/seed_search.py`'s `seed()`/`two_stage_discover()`,
+  judge the seed frontier, then hop-judge-prune to `max_depth`). Both
+  return a `TraversalResult` (`accumulated`, `path_log`, `usage`) so
+  `app/main.py` and `app/reasoning/reasoner.py` branch on neither.
+- **Generation/verification**: `app/reasoning/reasoner.py`'s
+  `answer_streaming()` (`Role.REASONER`, streamed) writes the cited
+  answer; `app/reasoning/llm_checker.py`'s `check()` (`Role.CHECKER`)
+  sentence-splits it and judges each sentence against `accumulated`,
+  returning `{verdict, unsupported}`; `app/main.py` strips unsupported
+  sentences for every mode except Turbo (kept, flagged, not stripped —
+  see the Turbo mode section above).
+- **Turbo mode**: `app/reasoning/turbo.py` (`list_accessible_titles()`,
+  `draft_answer()`) — drafts from title-only context, then runs
+  `general_lookup.lookup()` on the draft text itself as a post-hoc
+  verification search, reusing `llm_checker.check()` unmodified.
+- **Clients used**: `Role.ANSWER_ENGINE` (query forming, decomposition,
+  reranking, per-hop judging), `Role.EMBEDDER` (all vector search),
+  `Role.REASONER` (final answer / Turbo draft), `Role.CHECKER`
+  (anti-hallucination judging) — see `app/clients/llm_client.py`'s
+  `Role`/provider-routing table.
+
+## Functional Requirements
+
+- A practitioner picks a retrieval mode per question (`general_lookup`,
+  `deep_research`, or `turbo` — the last gated on
+  `practitioners.turbo_mode_enabled`); the mode choice doesn't change
+  downstream result shape (`TraversalResult`), only how `accumulated`
+  gets built.
+- `general_lookup.lookup()` must search on both the LLM-formed query
+  and the practitioner's raw wording, plus a fulltext pass, merged by
+  id — a single phrasing must never be the only chance to find a chunk.
+- A genuinely compound question must be split into standalone
+  sub-queries (`decompose_query()`) before search; an atomic question
+  (the common case) must incur no extra search cost beyond the one
+  decompose call.
+- Every retrieved candidate must be judged for actual relevance to the
+  question (not just surface similarity) before being spent against a
+  document's chunk budget — `general_lookup.rerank()` for the fast
+  path, `llm_judge_relevance()` for every hop *and* the seed frontier
+  in deep_research — except the provably-safe skip when there's at
+  most one candidate (see the rerank section above for why that's safe).
+- No single document may crowd out cross-document coverage:
+  `traversal_max_chunks_per_document_final` (default 4) caps chunks per
+  document in both retrieval paths, applied on relevance order, never
+  on grade.
+- Every sentence of a non-Turbo answer must be checker-verified against
+  `accumulated` before reaching the practitioner; unsupported sentences
+  are stripped. Turbo answers are never stripped — unsupported
+  sentences ship with an explicit disclosure instead (the one place in
+  the app unverified clinical text reaches the screen, and it must
+  never be ambiguous that it is unverified).
+- Citation rendering must never let the Reasoner's raw markdown reach
+  the DOM unsanitized, and must distinguish "sources" (what the answer
+  actually cited) from "searched" (everything retrieved).
+
+## Non-Functional Requirements
+
+- **Latency**: `general_lookup`'s three searches run concurrently
+  (`ThreadPoolExecutor(max_workers=3)`), each ~40ms against the current
+  ~16K-row `chunk_embeddings` table (no ANN index yet — still fine at
+  this size, see the audit note above). `fetch_hop_neighbors()` (one
+  per deep_research hop) runs ~4-7ms warm after the `NodeUniqueIndexSeek`
+  fix (was ~200ms-1.1s via an unindexed `AllNodesScan` before it — see
+  that section above). Every chat role call is bounded by
+  `_CHAT_TIMEOUT_SECONDS` (90s) in `app/clients/llm_client.py`.
+- **Circuit breakers**: deep_research stops at `traversal_max_depth`
+  (default 5 hops, single-stage) or `traversal_stage2_max_depth`
+  (default 2, two-stage discovery's stage 2) regardless of whether the
+  frontier is still live — a correctness/cost backstop, not the primary
+  stopping logic (`frontier_empty`/`no_new_candidates` are).
+- **Graceful degradation, never a failed consult over one bad call**:
+  `rerank()`, `decompose_query()`, seed-frontier judging, and
+  `generate_chunk_context()` (ingestion-side, see `specs/ingestion.md`)
+  all fall back to their pre-feature behavior on any LLM failure
+  (timeout, malformed response) rather than raising — a degraded answer
+  beats no answer.
+- **Fan-out bounds**: query decomposition is capped at 3 sub-queries;
+  deep_research's per-hop candidate fetch is capped at
+  `traversal_max_candidates_per_hop` (default 5) — both deliberate
+  ceilings on worst-case cost per consult, not tuned against a measured
+  limit.
+- **Privacy/security**: `accessible_private_ids` and folder/topic
+  scoping are hard filters re-applied at every hop and every search
+  call (not just the seed) — a private or out-of-scope source must
+  never re-enter via a neighbor edge or a later search. Grade is
+  explicitly never a hard filter (a trust signal only), so it carries
+  no access-control weight — don't rely on it for privacy.
+- **Observability**: `retrieve_streaming()` yields a `HopProgress` after
+  every hop and `main.py` emits `agent_start`/`agent_done` SSE events
+  per AI-team call with real token usage and wall-clock duration — a
+  broad deep_research question can legitimately take 80-100s+, and the
+  stream must never go silent during that.
+
+## Data Model
+
+- **Postgres `chunk_embeddings`** (`app/retrieval/pgvector_store.py`):
+  `chunk_id TEXT PRIMARY KEY`, `document_id TEXT`, `document_title TEXT`,
+  `grade INTEGER`, `text TEXT`, `page_start/page_end INTEGER`,
+  `embedding vector(cfg.embedding_dimensions)`, `is_private BOOLEAN`,
+  plus a generated `text_fts tsvector` column (GIN-indexed) for
+  fulltext search. No ANN index on `embedding` — exact cosine-distance
+  sequential scan, ~16K rows, ~40ms (see the audit note above).
+- **Neo4j** (`app/graph/schema.py`/`store.py`): `Document`, `Chunk`,
+  `Entity` nodes, each with a `UNIQUE` constraint on `.id`;
+  `(Document)-[:HAS_CHUNK]->(Chunk)`, `(Chunk)-[:NEXT_CHUNK]->(Chunk)`,
+  `(Chunk)-[:MENTIONS]->(Entity)`, plus typed entity-entity
+  relationships the KG-builder produces. `fetch_hop_neighbors()` relies
+  on the frontier always being `Chunk` or `Entity` — see that section's
+  index-fix note above for why the match pattern must stay labeled.
+- **In-memory only** (not persisted): `TraversalResult`, `HopLogEntry`/
+  `HopProgress`, `SeedResult` — all dataclasses that live for the
+  duration of one consult request and are never written to a table.
+
 ## Open items / things to double-check in the final assembly pass
 
 - `app/main.py` is ~5000 lines; I read the full `me_consult` and

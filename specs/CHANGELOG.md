@@ -25,9 +25,51 @@ no-login, Infrastructure), each a table of method/path/auth/request/
 response/errors. Other domain files should link here for a route's
 wire shape instead of re-describing it inline going forward.
 
-The 9 pre-existing domain files are being retrofitted with the new
-required sections in the same pass (parallel work, see this entry's
-neighbors below/above for the per-domain specifics as they land).
+All 10 pre-existing domain files retrofitted with the new required
+sections (Technical Specs/Functional Requirements/Non-Functional
+Requirements/Data Model), existing Overview-style prose left untouched
+in every one: `architecture.md`, `auth-and-accounts.md`,
+`admin-portal.md`, `ingestion.md`, `knowledge-library.md`,
+`retrieval-and-consult.md`, `client-record.md`, `intake.md`,
+`practitioner-portal-ui.md`, `public-site.md`. Data Model sections
+pull real column/property names directly from `app/core_store.py`,
+`app/vault.py`, and `app/graph/schema.py`'s actual `CREATE TABLE`/
+`CREATE CONSTRAINT` statements — not paraphrased from naming. Two
+UI-only domains (`practitioner-portal-ui.md`) say so explicitly rather
+than omitting Data Model silently, per the template's own instruction.
+Every file links to `api-specs.md` for a route's wire shape instead of
+restating it inline.
+
+Done as nine parallel forked sub-agents (one took architecture.md +
+auth-and-accounts.md, one admin-portal.md + knowledge-library.md, one
+ingestion.md, one client-record.md, one intake.md + practitioner-
+portal-ui.md, one public-site.md; retrieval-and-consult.md was done
+directly by the coordinating session, which already had the deepest
+context on it from this session's other work), each touching only its
+own file(s) to avoid conflicts, then reviewed and committed together
+in one pass.
+
+A few real findings surfaced while writing these sections (fixed
+inline since each was trivial and directly adjacent to what was being
+written, not a separate cleanup pass):
+- `public-site.md`'s own "flag for the assembly pass" claiming
+  `POST /api/practitioners` was missing/broken was stale — the route
+  exists now (`app/main.py`, its own docstring confirms it was fixed
+  after being found broken). Updated to describe current reality.
+
+Real gaps surfaced and left as open findings for later, not fixed here
+(outside this restructure's scope — flagging, not silently dropping):
+- No rate-limiting middleware exists anywhere in `app/main.py` for
+  public write endpoints (signup, both contact forms) or for intake
+  token guessing (the latter likely moot in practice — 256-bit tokens
+  — but worth knowing).
+- `contact_practitioner` doesn't validate its `email` field at all,
+  unlike `site_contact`, which does.
+- `ingestion.md`'s own existing "Uncertain" section already flagged an
+  unverified `/api/scrape` path; `api-specs.md` lists it under Admin
+  Library but `ingestion.md` doesn't describe it in Technical
+  Specs/Functional Requirements — worth a dedicated look later, not
+  traced in this pass.
 
 ## 2026-11-30 — Query decomposition for compound questions (built without a measured gap, on request)
 

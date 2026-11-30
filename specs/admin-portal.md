@@ -143,6 +143,122 @@ actions like suspend/reject read as a warning, positive transitions like
 approve/reactivate read as confirmation) based on pattern-matching the
 action string, since neither backend trail tags a severity itself.
 
+## Technical Specs
+
+- **Frontend**: `web/src/routes/(admin)/admin/{library,users,clients,
+  questionnaires,settings,audit}/+page.svelte`, `[id]/` (per-practitioner
+  detail), plus the dashboard `+page.svelte`. `library/+page.svelte`
+  (~5,800 lines) is by far the largest — owns the Folders/Tags/Graph
+  `mainTab` switcher, upload staging, and the relink/consolidate menu.
+- **Backend**: `/api/admin/*` and `/api/superadmin/*` routes in
+  `app/main.py` — full method/path/request/response table in
+  [api-specs.md](api-specs.md)'s "Admin — Library" and "Admin —
+  Practitioners/Clients/Questionnaires/Superadmin" sections; this file
+  doesn't restate those shapes.
+- **Storage split**: library content (documents/folders/topics/entities,
+  `GET /api/audit`'s trail) lives in Neo4j via `app/graph/store.py`.
+  Practitioner/admin/client accounts, plans, and the admin-action audit
+  trail (`GET /api/superadmin/audit-log`) live in Postgres via
+  `app/core_store.py`.
+- **External dependency**: entity consolidation (`POST /api/consolidate`
+  → `store.merge_entities()`) calls Neo4j's `apoc.merge.relationship` —
+  requires the APOC plugin. Every other admin-portal operation works
+  without it; only Consolidate fails if APOC isn't installed.
+- **Graph-maintenance jobs** (`/api/relink`, `/api/consolidate`) stream
+  progress over SSE rather than running as one blocking request —
+  same transport as ingestion-job progress.
+
+## Functional Requirements
+
+- An admin can approve, reject, suspend, or reactivate a practitioner
+  application (`POST /api/admin/practitioners/{id}/approve|reject|
+  suspend|reactivate`); a suspended practitioner's plan/
+  `can_upload_library` grant persist but their account can't sign in
+  (enforced in `specs/auth-and-accounts.md`, not here).
+- A superadmin can create an admin account, change an admin's role
+  between `admin`/`superadmin`, and suspend/reactivate one — each of
+  these refuses to demote or suspend the last active superadmin
+  (`app/core_store.py`'s guard, not just a UI check).
+- A superadmin can link exactly one practitioner profile to an admin
+  account (`admins.linked_practitioner_id`) and unlink it; this is
+  one-directional and optional, never required.
+- Every document upload (single file, multi-file, or OS drag-drop)
+  auto-queues for ingestion with no separate manual "ingest" step.
+  In-flight ingestion is abortable per-job.
+- After ingestion, the admin is offered an AI-suggested folder/tag
+  placement, which they can accept or override; the admin's own choice
+  is always what's actually saved, never silently replaced by the
+  suggestion.
+- Relink and Consolidate are admin-only, Library-window-triggered
+  operations with live SSE progress, not silent background jobs.
+- The Library Studio's three `mainTab` modes (Folders/Tags/Graph) are
+  views over one shared document set — switching tabs never duplicates
+  or loses data, and a document can belong to one folder and multiple
+  topic categories simultaneously.
+- The audit log's two trails (library-events, admin-actions) are
+  genuinely separate stores; a plain admin never sees the admin-actions
+  tab at all (not shown empty — omitted).
+
+## Non-Functional Requirements
+
+- **Visibility over admin actions**: every mutating admin/superadmin
+  action that touches shared accounts or plans is written to
+  `core_store.audit_events` (`log()`), independent of the Neo4j-backed
+  library audit trail — a security/accountability requirement, not
+  just a UX nicety.
+- **No silent plugin failure**: Consolidate's APOC dependency is
+  documented explicitly in `DEPLOY.md` so a missing plugin surfaces as
+  a loud, specific failure on that one operation rather than a
+  mysterious error reachable only by trial and error.
+- **Scale within one process**: `GET /api/admin/system-usage` is polled
+  client-side every 30s, not pushed — acceptable at this app's current
+  admin-user count; would need a push mechanism (SSE/websocket) if
+  many admins had the Settings page open simultaneously.
+- **Destructive-action guardrails**: the last-superadmin-demotion/
+  suspension guard above is a hard invariant enforced at the data layer
+  (`core_store.py`), not just a disabled button client-side — the API
+  itself refuses the request.
+
+## Data Model
+
+**Postgres** (`app/core_store.py`):
+- `practitioners`: `id, email (unique), password_hash, name, status
+  ('pending'|'approved'|'suspended'|...), plan ('basic'|'pro'),
+  can_upload_library BOOLEAN, photo_path, bio, specialties_json,
+  languages_json, years_experience, consultation_price_cents,
+  stripe_customer_id, stripe_subscription_id, stripe_status,
+  tour_completed BOOLEAN, created_at, approved_at`.
+- `admins`: role (`admin`|`superadmin`), `tour_completed`,
+  `linked_practitioner_id` (nullable FK → `practitioners.id`,
+  one-directional).
+- `audit_events`: `id, ts, actor, action, detail` — admin/practitioner
+  actions on shared data only (approvals, plan changes, library edits,
+  questionnaire edits); never client names or clinical content, which
+  stay in each vault's own separate `audit_events` table instead.
+  Indexed on `ts`.
+- `staged_sources`: an uploaded/pasted item reviewable before an admin
+  promotes it into the knowledge graph — `id, kind ('file'|'text'|
+  'scraped_url'), filename, pages_json` (plus more columns not listed
+  here; see `specs/ingestion.md` for the full staged-review shape).
+
+**Neo4j** (`app/graph/store.py`):
+- `(:Document)`: `id, title, filename, kind, origin, grade,
+  source_card_summary, ingested_at, content_hash, body, topics
+  (string[]), author, published, reference, page_count, char_count,
+  passage_count, folder_path, is_private, owner_practitioner_id,
+  doc_type, uploaded_by`. `folder_path` is a plain string path
+  (normalized by `store.normalize_folder_path()`), not a graph edge to
+  a `:Folder` node — a folder is "real" in the UI either because a
+  `Document.folder_path` references it or because an explicit
+  `(:Folder {path})` node exists ahead of any document landing there
+  (`store.facets()` unions both).
+- `(:AuditEvent)`: `id, ts, actor, action, detail` — the library-events
+  audit trail (`store.log()`/`store.audit()`), distinct from Postgres's
+  `audit_events` table above.
+- Concept-graph read (`GET /api/graph/concepts`) queries typed
+  `(:Entity)-[:RELATIONSHIP_TYPE]->(:Entity)` edges directly; no
+  separate graph-view-specific node/relationship type exists.
+
 ## Known gaps
 
 `specs/known-superadmin-gaps.md` (dated 2026-09-16) lists seven gaps found

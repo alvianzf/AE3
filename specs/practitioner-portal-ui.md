@@ -155,6 +155,110 @@ Both render through a shared `Toggle` component and submit as a plain form
 (`form.set('accepting_new_clients', ...)`, etc.) — no optimistic local
 mutation beyond the toggle's own bound state.
 
+## Technical Specs
+
+Pure frontend chrome — no backend routes of its own beyond the two
+plain profile-toggle fields covered below (see
+[api-specs.md](api-specs.md)'s Practitioner — Profile section for
+`PUT /api/me/profile`'s full shape).
+
+- `web/src/routes/(practitioner)/practitioner/+layout.svelte` — the
+  shell: mounts `Rail`, `CommandPalette`, `Tour`, `AskLibraryModal`
+  inside the single `.portal.portal-practitioner` wrapper; owns
+  `onWindowKeydown` (⌘K/Ctrl+K), `PRO_TOUR_STEPS`/`BASIC_TOUR_STEPS`
+  selection, and the nav item list passed into `Rail`.
+- `web/src/lib/components/Rail.svelte` — one component, CSS-switched
+  between desktop sidebar and mobile bottom bar/drawer; generic across
+  all three portals, takes its item list as a prop.
+- `web/src/lib/components/CommandPalette.svelte` — native `<dialog>`
+  (`showModal()`), fuzzy-filters a flat in-memory `CommandItem` list
+  plus a lazily-fetched client index (`GET /me/clients`, first open
+  only, Pro-gated).
+- `web/src/lib/components/Tour.svelte` — DOM-measurement-driven
+  spotlight overlay (`getBoundingClientRect()` per step, re-measured on
+  resize/scroll in capture phase); completion posts
+  `POST /api/auth/tour-completed`.
+- `web/src/routes/(practitioner)/practitioner/+page.svelte` — the
+  dashboard; reads `recentSessions`/`clients` already loaded by the
+  layout's data function, derives every stat tile/checklist item from
+  that rather than its own fetch.
+- `web/src/app.css` — the `.portal`/`.portal-<role>` token system
+  shared across all three authenticated portals (client/practitioner/
+  admin), not practitioner-specific itself.
+
+## Functional Requirements
+
+- Every top-level modal/overlay mounted under a portal layout
+  (`CommandPalette`, `Tour`, `AskLibraryModal`, and any future one)
+  must render inside the `.portal.portal-practitioner` wrapper, never
+  as a layout-level sibling after its closing tag — otherwise it falls
+  back to the public site's glassmorphism tokens instead of the
+  portal's solid ones.
+- The Rail must compute `locked` (the "Pro" pill) from `PRO_HREFS` +
+  `isPro` for display only — a locked nav item still navigates on
+  click; the actual access gate is server-side
+  (`auth.require_pro_practitioner`), never enforced by hiding or
+  disabling the link.
+- `isActive(href)` must not mark a shorter href active when a longer
+  sibling route also matches the current path (prefix-matching with
+  longest-match-wins, not first-match).
+- The onboarding Tour must select `PRO_TOUR_STEPS` or
+  `BASIC_TOUR_STEPS` based on the practitioner's actual plan, never
+  point a Basic practitioner at a Pro-locked target (Consult/Clients).
+- Completing or skipping the Tour must persist
+  (`tour_completed` on the session/practitioner record) so it never
+  replays on a later login, from any device.
+- The dashboard's Pro-only sections (Recent consults, Clinical tools
+  grid, onboarding checklist, embedded `AskLibraryPanel`) must not
+  render for a Basic-plan practitioner; a Basic practitioner sees only
+  the header CTA and stat tiles.
+- Toggling `turbo_mode_enabled` off must take effect on the
+  practitioner's very next Consult question — the retrieval-mode
+  option it unlocks is gated fresh per request, not cached on a
+  session (see `specs/retrieval-and-consult.md` for the gate itself).
+
+## Non-Functional Requirements
+
+- **No backend data model of its own** (see Data Model below) — every
+  piece of state this domain renders is either pure client-side UI
+  state or a thin read of fields owned by another domain
+  (`core_store.practitioners`, session data). This file documents the
+  *rendering* of that state, not its storage.
+- **Mobile layout is CSS-only, not a separate code path** — the
+  `@media (max-width: 760px)` breakpoint switches `Rail`'s presentation
+  with the same `items` prop and the same underlying component; there
+  is no JS branch that could drift the desktop and mobile item lists
+  out of sync.
+- **Tour re-measurement must survive scroll containers that don't
+  bubble to `window`** — resize/scroll listeners are capture-phase
+  specifically so a scrollable grid (admin Library) or chat thread
+  (Consult) still triggers re-measurement; a bubble-phase listener
+  would silently miss those and leave the spotlight rectangle
+  misaligned.
+- **Command Palette's client index is Pro-gated and lazy** — fetched
+  once, on first open, never on every keystroke or on page load for a
+  practitioner who never opens the palette; a Basic practitioner (no
+  clients to search) never triggers that fetch at all.
+
+## Data Model
+
+No database tables of its own. Reads/writes exactly two existing
+columns on `core_store.practitioners` (owned and fully specified in
+`specs/auth-and-accounts.md`'s Data Model):
+
+- `accepting_new_clients` (BOOLEAN) — public-directory opt-in, consumed
+  by `specs/public-site.md`'s practitioner directory, not by anything
+  in this file beyond rendering the toggle.
+- `turbo_mode_enabled` (BOOLEAN) — unlocks the Turbo retrieval-mode
+  option in Consult; the mode itself (`app/reasoning/turbo.py`) is
+  documented in `specs/retrieval-and-consult.md`, not here.
+
+Everything else this domain renders (nav state, tour progress within a
+session, command-palette results, dashboard stat derivations) is
+either ephemeral client-side state or a read of another domain's own
+rows (`recentSessions`, `clients`) — nothing here is written back to
+the database from this file's own code.
+
 ## Known-recent changes worth flagging for assembly
 
 - The Overview/Intake-links tab merge on the client detail page (covered in

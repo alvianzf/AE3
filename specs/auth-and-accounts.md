@@ -179,3 +179,151 @@ behavior-affecting toggles rather than plain display fields:
 `logo_path` (a practitioner's own letterhead logo, shown atop clinician
 notes/Client Reports they produce) and `photo_path` (public directory
 photo) are plain profile fields with no gating logic of their own.
+
+## Technical Specs
+
+- **Session**: `itsdangerous.URLSafeTimedSerializer` (`app/auth.py`),
+  salt `"fhc-session"`, cookie name `fhc_session`, max age
+  `_MAX_AGE = 60 * 60 * 12` (12h). No server-side session store — any
+  process verifies a cookie against the shared `cfg.session_secret`
+  alone. Not FastAPI middleware: every protected route opts in
+  individually via `Depends(require_admin|require_practitioner|
+  require_pro_practitioner|require_superadmin)`.
+- **Password hashing**: `bcrypt` (`hash_password`/`verify_password`),
+  default `bcrypt.gensalt()` cost.
+- **Login flow** (`POST /api/auth/login`): tries admin, then
+  practitioner, in that order, by email — see
+  [api-specs.md](api-specs.md)'s Auth & Sessions section for the route's
+  full wire shape. Rate-limited in-memory (`_failed_logins`, a plain
+  dict — no persistence across a restart, acceptable since this is a
+  single process).
+- **Live status re-checks**: `require_admin`/`require_practitioner`/
+  `require_pro_practitioner` re-query the account's current status from
+  Postgres on every request rather than trusting the cookie's cached
+  claim — a suspension/demotion takes effect on the very next request,
+  not after the existing 12h cookie expires.
+- **Admin-as-practitioner provisioning**: `_admin_session_or_none()` +
+  `vault.ensure_schema(admin_id)` + `core_store.
+  get_or_create_admin_practitioner_profile()`, guarded by a per-admin
+  `Lock` (`_admin_vault_locks`) against a real concurrency bug —
+  Postgres's `CREATE SCHEMA IF NOT EXISTS` isn't safe under true
+  concurrent execution (two threads can both pass the existence check,
+  then race to create it).
+- **Billing webhooks** (`app/billing.py`): `POST /api/stripe/webhook`,
+  signature-verified, reacting to `checkout.session.completed`/
+  `customer.subscription.updated`/`customer.subscription.deleted`/
+  `invoice.payment_failed`. Card details never touch this app's
+  servers — checkout happens on Stripe's hosted page.
+
+## Functional Requirements
+
+- A client must never be able to authenticate — `client_directory`'s
+  `password_hash`-shaped data may exist structurally from the intake
+  path, but no code path reads it for login; the only client-facing
+  access is the no-login `/intake/[token]` link.
+- An email must be locked out after `_MAX_LOGIN_ATTEMPTS` (5) failed
+  login attempts within `_LOGIN_LOCKOUT_SECONDS` (15 minutes), returning
+  429 on further attempts until the window elapses.
+- A `suspended` practitioner must be rejected at login itself (`login()`'s
+  `status != "suspended"` guard), not merely blocked from later routes.
+- A `pending`/`rejected` practitioner must still be able to log in (to
+  see their own application status) but must be blocked from every
+  `require_pro_practitioner` route and from `POST /api/me/upgrade` —
+  `billing.py`'s upgrade handler explicitly requires `status ==
+  "approved"` before Stripe checkout, independent of the `require_pro_
+  practitioner` gate.
+- A Pro practitioner whose `stripe_status` is `past_due` or `blocked`
+  must lose access to every `require_pro_practitioner` route
+  immediately, not just at the next renewal attempt — this check runs
+  on every request, not just at login.
+- Demoting the last active superadmin must be refused (400), both via
+  role change and via suspend — `_active_superadmin_count` is checked
+  before either action completes, preventing a self-lockout with no
+  remaining superadmin.
+- `can_upload_library` must only be settable by an admin/superadmin
+  (`POST /api/admin/practitioners/{id}/can-upload-library`) — never
+  self-service, unlike every other practitioner profile toggle.
+
+## Non-Functional Requirements
+
+- **Session lifetime**: 12 hours, fixed (`_MAX_AGE`), not sliding/
+  refreshed on activity — a practitioner mid-shift past 12h must log in
+  again.
+- **Brute-force resistance**: 5 failed attempts per email / 15-minute
+  lockout window, in-memory (`_failed_logins`) — resets on process
+  restart; acceptable for a single-process deployment, would need an
+  external store (Redis, Postgres) to survive a restart or to work
+  across multiple processes if this app is ever scaled out.
+- **Privilege-check freshness**: admin/practitioner status and plan
+  checks hit Postgres live on every request rather than trusting the
+  session cookie — correctness (immediate effect of a suspension)
+  traded for one extra DB round-trip per protected request, not cached.
+- **Data isolation (security)**: enforced by Postgres schema separation,
+  not application-level filtering — see
+  [architecture.md](architecture.md)'s Non-Functional Requirements for
+  the full reasoning (this file only covers account/session mechanics,
+  not the vault isolation model itself).
+- **Payment data**: card details never reach this app's servers at all —
+  Stripe's hosted checkout page handles that surface entirely; this
+  reduces PCI scope to "receive signed webhooks," not "handle card data."
+
+## Data Model
+
+All in the Postgres `public` schema (`app/core_store.py`).
+
+**`admins`**
+| column | type |
+|---|---|
+| `id` | TEXT PRIMARY KEY |
+| `email` | TEXT NOT NULL UNIQUE |
+| `password_hash` | TEXT NOT NULL |
+| `name` | TEXT NOT NULL |
+| `role` | TEXT NOT NULL DEFAULT 'admin' — `admin`\|`superadmin` |
+| `is_active` | BOOLEAN NOT NULL DEFAULT TRUE |
+| `created_at` | TEXT NOT NULL |
+| `tour_completed` | BOOLEAN NOT NULL DEFAULT FALSE |
+| `linked_practitioner_id` | TEXT REFERENCES practitioners(id) |
+
+**`practitioners`**
+| column | type |
+|---|---|
+| `id` | TEXT PRIMARY KEY |
+| `email` | TEXT NOT NULL UNIQUE |
+| `password_hash` | TEXT NOT NULL |
+| `name` | TEXT NOT NULL |
+| `status` | TEXT NOT NULL DEFAULT 'pending' — `pending`\|`approved`\|`rejected`\|`suspended` |
+| `plan` | TEXT NOT NULL DEFAULT 'basic' — `basic`\|`pro` |
+| `photo_path` | TEXT |
+| `bio` | TEXT NOT NULL DEFAULT '' |
+| `specialties_json` | TEXT NOT NULL DEFAULT '[]' |
+| `languages_json` | TEXT NOT NULL DEFAULT '[]' |
+| `years_experience` | INTEGER NOT NULL DEFAULT 0 |
+| `consultation_price_cents` | INTEGER NOT NULL DEFAULT 0 |
+| `anthropic_api_key_encrypted` | TEXT |
+| `stripe_customer_id` / `stripe_subscription_id` / `stripe_status` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `approved_at` | TEXT |
+| `can_upload_library` | BOOLEAN NOT NULL DEFAULT FALSE |
+| `tour_completed` | BOOLEAN NOT NULL DEFAULT FALSE |
+| `accepting_new_clients` | BOOLEAN NOT NULL DEFAULT FALSE |
+| `logo_path` | TEXT |
+| `turbo_mode_enabled` | BOOLEAN NOT NULL DEFAULT FALSE |
+
+Indexed on `status` (`practitioners_by_status`).
+
+**`client_directory`** — routing pointer only, no clinical content.
+| column | type |
+|---|---|
+| `email` | TEXT PRIMARY KEY |
+| `practitioner_id` | TEXT NOT NULL |
+| `client_id` | TEXT NOT NULL |
+
+**`intake_link_directory`** — routing pointer only.
+| column | type |
+|---|---|
+| `token` | TEXT PRIMARY KEY |
+| `practitioner_id` | TEXT NOT NULL |
+
+A client's actual records (consult history, lab/condition/medication
+entries) live in that practitioner's `vault_<practitioner_id>` schema —
+see [client-record.md](client-record.md) — never in `public`.

@@ -173,6 +173,83 @@ admin view:
   (`store.in_scope()`) belong in the retrieval doc, not here — this is just
   where the practitioner-visible scope *options* come from.
 
+## Technical Specs
+
+- **Admin side**: one component, `web/src/routes/(admin)/admin/library/
+  +page.svelte`, backed by `app/graph/store.py` (Neo4j) for documents/
+  folders/topics and `web/src/lib/components/GraphView.svelte`
+  (`d3-force`/`d3-zoom`) for the concept-graph canvas.
+- **Practitioner side**: `GET /api/me/knowledge` (`app/main.py`'s
+  `me_knowledge()`) reads the same Neo4j catalogue, filtered through
+  `core_store.get_accessible_document_ids()` (private-document grants)
+  before it reaches the response. Per-source weight reads/writes go
+  through `app/vault.py`'s `get_source_weights()`/`set_source_weight()`
+  — a *per-practitioner* database (each practitioner has their own
+  vault DB/schema), not a shared table keyed by practitioner id, which
+  is what makes a weight invisible to every other practitioner by
+  construction rather than by a query filter.
+- Full endpoint shapes (`GET /api/me/knowledge`, `GET /api/me/knowledge/
+  scopes`, `PUT /api/me/knowledge/{source_id}/weight`, `GET /api/graph/
+  concepts`, and the admin library routes) are in
+  [api-specs.md](api-specs.md) — not restated here.
+
+## Functional Requirements
+
+- Folders and Tags are two independent views over the same document
+  set — moving a document between folders never affects its topics,
+  and vice versa; neither mode duplicates the underlying document.
+- A folder or category is only ever created/renamed/deleted through
+  the UI's own operations — there's no way for a document's
+  `folder_path`/`topics` edit to silently orphan it into an
+  unreachable state (an untagged document always surfaces under the
+  dedicated `(Untagged)` bucket, never disappears from Tags view).
+- A practitioner never sees a folder/tag whose only contents are
+  private documents they have no grant for — `GET /api/me/knowledge/
+  scopes` derives its options from the practitioner's own
+  already-privacy-filtered catalogue, not the admin's unfiltered one.
+- Setting a per-source weight changes only that practitioner's own
+  retrieval ranking for that source — it never writes to the shared
+  `Document.grade` field, and no other practitioner or admin can see
+  it was set.
+- The concept graph only fetches (`GET /api/graph/concepts`) on first
+  open of the Graph tab, not on every Library Studio page load.
+
+## Non-Functional Requirements
+
+- **Privacy is enforced server-side, not just hidden in the UI**: the
+  practitioner-facing catalogue filter (`get_accessible_document_ids()`)
+  runs in `me_knowledge()` itself — a private document a practitioner
+  has no grant for is never present in the API response at all, not
+  merely hidden by client-side rendering logic.
+- **No cross-practitioner leakage**: per-source weights live in each
+  practitioner's own vault database — architecturally isolated, not
+  just filtered by a shared-table query that could have a bug.
+- **Graph-view scalability**: node sizing/spatial-separation/bloom
+  behavior (`calcNodeRadius()`, per-component anchoring, the minimap)
+  exists specifically so a large, multi-cluster concept graph stays
+  legible rather than becoming an unreadable hairball as the library
+  grows — this is a real design response to scale, not cosmetic.
+- **Consistent density across render styles**: the Icon/List/Columns
+  size toggle cascades via one `.size-{size}` class so switching render
+  style never desyncs from the chosen density tier.
+
+## Data Model
+
+**Neo4j** (`app/graph/store.py`) — see `specs/admin-portal.md`'s Data
+Model for the full `(:Document)` property list; the properties this
+domain specifically organizes by are `folder_path` (plain string path,
+`store.normalize_folder_path()` is the one place it gets canonicalized)
+and `topics` (`string[]`, slash-separated for hierarchy, e.g.
+`"medical/cardiology"`). An explicit `(:Folder {path})` node can exist
+ahead of any document using that path (`store.facets()` unions
+document-implied and explicit folders into one list).
+
+**Postgres** (`app/vault.py`, per-practitioner database):
+- `source_weights`: `source_id TEXT PRIMARY KEY, weight INTEGER NOT
+  NULL, updated_at TEXT NOT NULL` — one row per source this specific
+  practitioner has overridden; absence of a row means "use the
+  document's own `grade`," not zero.
+
 ## Uncertain / worth double-checking in final assembly
 
 - I did not find a Postgres/pgvector-backed "library weight" override beyond

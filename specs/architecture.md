@@ -141,6 +141,119 @@ concurrently (`ThreadPoolExecutor`) and reports each independently, so a
 single role's bad API key shows up as that role being down rather than a
 coarse "nebius: ok/degraded" that could hide it.
 
+## Technical Specs
+
+- **Process shape**: one FastAPI process (`app/main.py`) serving both the
+  API and, in production, the built SvelteKit static assets — no
+  separate frontend server, no job queue, no background worker process.
+  Deployed single-VPS (see `DEPLOY.md`); horizontal scaling is not
+  implemented anywhere in this codebase.
+- **Request-time connections**: `app/db.py` opens a Postgres connection
+  per call via `core_connection()`/`vault_connection()` (the latter also
+  setting `search_path`) — no persistent pool object tracked in this
+  codebase. `app/graph/driver.py` holds a single module-level Neo4j
+  driver, reused across requests (the driver's own internal connection
+  pooling applies; not configured beyond the driver default here).
+- **LLM role routing**: every AI-team call goes through `app/clients/
+  llm_client.py`'s `get_client(role)` — see "LLM provider and model
+  routing" above for the full role table. `app/config.py` is the single
+  source for every base_url/model/api_key, independently overridable per
+  role via `<ROLE>_BASE_URL`/`<ROLE>_API_KEY` env vars; no call site
+  outside `clients/` ever constructs a client directly.
+- **Health/observability**: `GET /api/health` (`app/main.py`) pings all
+  6 chat-model roles plus Neo4j and Postgres concurrently
+  (`ThreadPoolExecutor(max_workers=len(jobs)+2)`), each reported
+  independently with its own `ok`/`ping_ms`/`error`, rather than one
+  aggregated provider status — a single role's bad API key is visible
+  as that role failing, not folded into a coarse "nebius: ok/degraded."
+  Also reports process RSS (normalized to bytes regardless of host OS —
+  `ru_maxrss` is KB on Linux, bytes on macOS/BSD).
+
+## Functional Requirements
+
+- The system must serve three structurally separate portals (public,
+  practitioner, admin), each gated by its own `require_*` dependency in
+  `app/auth.py` — no route is reachable without passing the gate its
+  portal requires.
+- There must be no client-facing authenticated portal: a client's only
+  access path is a one-time, no-login `/intake/[token]` link: see
+  [api-specs.md](api-specs.md)'s Client/Intake section for that route's
+  wire shape.
+- A practitioner must be able to choose, per question, between the
+  pgvector-backed fast lookup and the Neo4j multi-hop traversal
+  (`retrieval_mode` on a consult turn) — see
+  [retrieval-and-consult.md](retrieval-and-consult.md).
+- `Role.EMBEDDER` must never route through the Anthropic provider path,
+  regardless of the live provider toggle — Anthropic has no embeddings
+  API, so `get_client()` hardcodes Embedder's provider lookup to
+  `"nebius"` rather than consulting `get_provider()`.
+- `EMBEDDER_FORCE_LOCAL` must be available as an emergency, no-billing-
+  dependency fallback (`app/clients/local_embedder.py`, CPU-local) —
+  added live after a Nebius budget exhaustion blocked every consult at
+  the seed-search embedding step. Using it for real requires rebuilding
+  the vector index and every stored chunk embedding at the local model's
+  dimension; it is a hotfix runbook step, not a boot-time default.
+- `/api/health` must report every chat-model role, Neo4j, and Postgres
+  independently, never as one aggregated status.
+
+## Non-Functional Requirements
+
+- **Latency**: `/api/health` probes all 8 dependencies (6 chat roles +
+  Neo4j + Postgres) concurrently rather than sequentially — found live,
+  run sequentially this endpoint took 2+s, almost entirely one-at-a-time
+  chat-model round-trips; concurrent, it's bounded by the slowest single
+  probe instead of their sum.
+- **LLM call timeout**: every `LLMClient` chat call (`chat_json`/
+  `chat_text`/`chat_text_stream`) is bounded by `_CHAT_TIMEOUT_SECONDS =
+  90.0` (`app/clients/llm_client.py`) — a hung upstream call fails with a
+  clean error at 90s rather than hanging the request indefinitely.
+- **Data isolation (security)**: cross-practitioner data isolation is
+  enforced by Postgres itself via schema separation
+  (`vault_<practitioner_id>`), not by an application-level
+  `practitioner_id` filter a missing `WHERE` clause could silently
+  defeat — a query that doesn't explicitly `SET search_path` to another
+  practitioner's schema cannot see their rows. This is a stated security
+  requirement, not an incidental implementation choice: it replaced a
+  one-SQLite-file-per-practitioner design kept specifically to prevent a
+  real cross-practitioner data leak documented in this project's history.
+- **Reliability (billing/provider outage)**: an Anthropic account
+  running out of credit degrades only the roles currently pointed at
+  Anthropic (every chat-capable role, when the provider toggle is set to
+  `"anthropic"`) — Embedder is structurally immune (hardcoded to
+  Nebius), and `EMBEDDER_FORCE_LOCAL` exists as a documented escape
+  hatch for a Nebius-side outage specifically. There is no equivalent
+  automatic hatch for an Anthropic-side outage today — recovering
+  requires either restoring Anthropic credit or flipping the provider
+  toggle back to `"nebius"`.
+- **Scalability**: explicitly out of scope — single VPS, single
+  process, no load balancer, no connection pool tuning beyond defaults.
+  This is a known, accepted constraint of the deployment, not an
+  oversight to fix incidentally while touching this file.
+
+## Data Model
+
+High-level shape only — each store's actual table/node schema lives in
+its owning domain file, not duplicated here.
+
+- **Postgres** (`app/db.py`, `app/core_store.py`, `app/vault.py`) — one
+  physical database, split by schema: `public` (cross-tenant data:
+  admins, practitioners, routing-only directories, questionnaires, audit
+  log, app settings — see [auth-and-accounts.md](auth-and-accounts.md)
+  for the exact columns) and one `vault_<practitioner_id>` schema per Pro
+  practitioner (that practitioner's clients, consult turns, clinical
+  records — see [client-record.md](client-record.md)).
+- **Neo4j** (`app/graph/store.py`) — the knowledge-library graph:
+  `(:Document)-[:HAS_CHUNK]->(:Chunk)-[:MENTIONS]->(:Entity)`, plus typed
+  `(:Entity)-[...]->(:Entity)` clinical relationships extracted at
+  ingest time. See [ingestion.md](ingestion.md) for how these get
+  populated and [retrieval-and-consult.md](retrieval-and-consult.md) for
+  how they're traversed.
+- **pgvector** (`app/retrieval/pgvector_store.py`) — a `chunk_embeddings`
+  table duplicating every Neo4j chunk (id, text, embedding, grade,
+  document title), written at ingest time, never derived from Neo4j at
+  query time. See [ingestion.md](ingestion.md) and
+  [retrieval-and-consult.md](retrieval-and-consult.md).
+
 ## Known-uncertain areas worth double-checking in the final assembly
 
 - The Reasoner-vs-Checker refusal-strictness asymmetry mentioned in

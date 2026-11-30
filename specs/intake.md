@@ -236,3 +236,129 @@ flagged intake-specific issues. Checked each against current code:
   response replaces visibility of the first with no history list. Still
   true in current code — not addressed by either fix pass above. Worth
   deciding whether to add one.
+
+## Technical Specs
+
+Three storage layers, split by who can see the data:
+
+- `app/core_store.py` — shared/cross-tenant: `questionnaires`,
+  `questionnaire_questions` (definitions only, no answers), plus the
+  routing-only `intake_link_directory` (token → practitioner_id, no
+  clinical content at all).
+- `app/vault.py` — per-practitioner: `intake_links` (the actual link
+  state — draft answers, submitted flip), `questionnaire_responses`
+  (submitted answers), `intake_notes` (a clinician's own freeform notes).
+- Public, token-gated routes in `app/main.py` resolve a token through
+  `core_store.intake_link_directory` to find the owning practitioner,
+  then read/write that practitioner's own vault — see
+  [api-specs.md](api-specs.md)'s "Client/Intake (no-login)" section for
+  every route's method/path/request/response shape; this file covers
+  the mechanics behind them, not the wire format.
+- Frontend: `web/src/routes/intake/[token]/+page.svelte` (the public
+  fill page) and the practitioner-side sending UI in
+  `web/src/routes/(practitioner)/practitioner/clients/[id]/+page.svelte`'s
+  Overview tab.
+- Submission folds a questionnaire's answers into the client's own RAG
+  (`_ingest_questionnaire_response` in `app/main.py`) — chunks/embeds
+  the Q/A text into `client_document_chunks` via the same
+  `chunk_embedding_text()` pipeline `specs/ingestion.md` documents,
+  best-effort (failure doesn't block submission).
+
+## Functional Requirements
+
+- An `initial`-kind questionnaire must map exactly one question to
+  `client_name` and exactly one to `client_email` (`_validate_questions`);
+  `client_dob`/`client_country` mappings are optional. A `followup`-kind
+  link must be created with an existing `client_id`.
+- Editing a questionnaire with zero recorded responses mutates it in
+  place; editing one with at least one response creates a new version
+  instead, and the old version is deactivated if active
+  (`update_questionnaire_in_place` vs `edit_questionnaire`, gated on
+  `vault.has_questionnaire_responses`).
+- An intake link snapshots its exact `questionnaire_id` +
+  `questionnaire_version` at creation time — a later edit to that
+  questionnaire must never change what an already-sent link resolves to.
+- A `kind="questionnaire"` link must return HTTP 410 (not 404) from every
+  public read/write route once `status == "submitted"`, so the client-
+  facing page can distinguish "already submitted" from "this link never
+  existed." A `kind="upload"` link's `_intake_link_for_upload` resolver
+  must NOT 410 on submission, since a questionnaire's submit is also the
+  moment an `initial`-kind client record gets created — file attachment
+  has to keep working for some time after that submit.
+- Submitting an `initial`-kind questionnaire whose mapped email already
+  belongs to an existing client must 409, not silently create a
+  duplicate client (`core_store.get_client_directory_entry` check,
+  same guard `client_signup` uses).
+- The admin-curated site-default questionnaire (`practitioner_id IS
+  NULL`) must never be editable directly — every edit route 404s on it
+  regardless of what the UI offers; a practitioner can only get an
+  editable copy via Duplicate, which always creates it under their own
+  `practitioner_id`.
+- Archiving a questionnaire (`archived=true`) must hide it from the
+  default list/picker only — it must never affect an already-created
+  intake link's ability to be filled and submitted.
+
+## Non-Functional Requirements
+
+- **Security — no auth, token is the only gate.** The entire public
+  surface trusts `secrets.token_urlsafe(32)` (256 bits of entropy) as
+  the sole credential; there is no rate limiting or lockout on token
+  guessing visible in `app/main.py`'s intake routes beyond the token
+  space itself being large enough to make guessing infeasible.
+  `intake_link_directory` carries no clinical content, so a leaked
+  token at worst exposes one practitioner's one client's intake, not a
+  system-wide credential.
+- **Resubmission is blocked at the data layer, not just the UI.** The
+  410-on-submitted behavior is enforced by `_active_intake_link` on
+  every public route, not by the frontend hiding a submit button — a
+  replayed `POST /submit` after the one-way flip gets 410 regardless of
+  what the client sent.
+- **Autosave latency**: the intake page debounces `PUT` calls 1.2s after
+  the last edit (`$lib/` autosave `$effect`), trading write frequency
+  against data-loss window on an unexpected tab close; `onbeforeunload`
+  covers exactly that window (warns only while `saveState === 'saving'`).
+- **Direct upload is capped at `DIRECT_UPLOAD_LIMIT` (20 MB)**, mirroring
+  `app/main.py`'s `_MAX_CLIENT_FILE_BYTES` server-side cap — anything
+  larger must route through the chunked `init`/`chunk`/`complete` upload
+  instead of being rejected outright.
+- **Best-effort RAG ingestion.** `_ingest_questionnaire_response`
+  failing (embed/chunk error) must never block or fail the submission
+  itself — the response is still saved and the link still marked
+  submitted even if the RAG side-effect fails.
+
+## Data Model
+
+`app/core_store.py` (shared, cross-tenant):
+
+- `questionnaires`: `id` (TEXT PK), `title` (TEXT), `version` (INTEGER),
+  `is_active` (BOOLEAN, default FALSE — vestigial, no longer an
+  exclusivity gate), `created_by` (TEXT), `created_at` (TEXT),
+  `practitioner_id` (TEXT, FK → `practitioners.id`, NULL = site
+  default), `kind` (TEXT, `'initial'`|`'followup'`, default
+  `'followup'`), `archived` (BOOLEAN, default FALSE).
+- `questionnaire_questions`: `id` (TEXT PK), `questionnaire_id` (TEXT,
+  FK), `ordinal` (INTEGER), `prompt` (TEXT), `input_type` (TEXT — one of
+  `QUESTION_TYPES`: `text`/`number`/`date`/`choice`/`multi_choice`/
+  `info`/`repeater`/`file`), `options_json` (TEXT, default `'[]'`,
+  polymorphic per `input_type`), `theme` (TEXT, default `'General'`),
+  `maps_to` (TEXT, NULL unless this question fills `client_name`/
+  `client_email`/`client_dob`/`client_country` on `initial` submission).
+- `intake_link_directory`: `token` (TEXT PK), `practitioner_id` (TEXT)
+  — routing only, no clinical content.
+
+`app/vault.py` (per-practitioner):
+
+- `intake_links`: `token` (TEXT PK), `kind` (TEXT —
+  `'questionnaire'`|`'upload'`), `questionnaire_id` (TEXT, nullable),
+  `questionnaire_version` (INTEGER, nullable), `client_id` (TEXT,
+  nullable — NULL on an `initial`-kind link until submission creates the
+  client), `draft_answers_json` (TEXT, default `'{}'`), `status` (TEXT,
+  default `'active'`), `created_at` (TEXT), `submitted_at` (TEXT,
+  nullable).
+- `questionnaire_responses`: `id` (TEXT PK), `client_id` (TEXT),
+  `questionnaire_id` (TEXT), `questionnaire_version` (INTEGER),
+  `answers_json` (TEXT), `submitted_at` (TEXT), `viewed_at` (TEXT,
+  nullable).
+- `intake_notes`: `client_id` + `theme` (composite PK), `note` (TEXT,
+  default `''`), `updated_at` (TEXT) — a clinician's own freeform notes
+  per theme, distinct from the client's own questionnaire answers.
