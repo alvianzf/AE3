@@ -9,6 +9,13 @@ def _patient() -> PatientContext:
     return PatientContext(client_id="c1", name="Test Client", dob=None, country=None)
 
 
+def _passthrough_rerank(question, patient, candidates):
+    """Stand-in for general_lookup.rerank() in tests that aren't about
+    reranking itself — keeps every candidate, costs nothing, so the
+    cap/sort/merge behavior under test is unaffected by it."""
+    return candidates, {"input_tokens": 0, "output_tokens": 0}
+
+
 class GeneralLookupTests(unittest.TestCase):
     """Found live, 2026-11-27: embedding a short/vague question directly
     (the original design) returned chunks from completely unrelated
@@ -23,7 +30,8 @@ class GeneralLookupTests(unittest.TestCase):
                                {"input_tokens": 10, "output_tokens": 5})) as mocked_form_query, \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=[]) as mocked_search, \
-            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             # Two embeddings now (formed query + raw question), batched in
             # one embed() call — see lookup()'s "Found live, 2026-11-30" note.
             mocked_get_client.return_value.embed.return_value = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
@@ -60,7 +68,8 @@ class GeneralLookupTests(unittest.TestCase):
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=vector_rows), \
             patch("app.retrieval.general_lookup.search_fulltext",
-                 return_value=fulltext_only_row) as mocked_fulltext:
+                 return_value=fulltext_only_row) as mocked_fulltext, \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -79,7 +88,8 @@ class GeneralLookupTests(unittest.TestCase):
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", return_value=rows), \
-            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -104,7 +114,8 @@ class GeneralLookupTests(unittest.TestCase):
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[query_rows, raw_rows]), \
-            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -131,7 +142,8 @@ class GeneralLookupTests(unittest.TestCase):
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[many_from_one_doc, few_from_other]), \
-            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -169,7 +181,8 @@ class GeneralLookupTests(unittest.TestCase):
                   return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
             patch("app.retrieval.general_lookup.search", side_effect=[rows, []]), \
-            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]):
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
             result = general_lookup.lookup("q", _patient(), min_grade=1)
@@ -177,6 +190,76 @@ class GeneralLookupTests(unittest.TestCase):
         kept_ids = {c["id"] for c in result.accumulated}
         self.assertIn("d1:most-relevant-low-grade", kept_ids)
         self.assertNotIn("d1:least-relevant-high-grade", kept_ids)
+
+
+class RerankTests(unittest.TestCase):
+    """Found live, 2026-11-30: cosine similarity and fulltext rank both
+    measure surface similarity, not whether a passage actually answers
+    the question for this patient — a passage can share vocabulary with
+    the question while being about something else. rerank() judges that
+    directly, mirroring traversal.py's llm_judge_relevance()."""
+
+    def _candidates(self):
+        return [
+            {"id": "a", "text": "relevant one", "document_title": "D1", "document_id": "d1",
+             "grade": 5, "score": 0.9, "page_start": 1, "page_end": 1},
+            {"id": "b", "text": "irrelevant one", "document_title": "D2", "document_id": "d2",
+             "grade": 5, "score": 0.8, "page_start": 1, "page_end": 1},
+        ]
+
+    def test_drops_candidates_judged_not_relevant(self):
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"judgments": [{"id": "a", "relevant": True}, {"id": "b", "relevant": False}]},
+                {"input_tokens": 1, "output_tokens": 1},
+            )
+            kept, usage = general_lookup.rerank("q", _patient(), self._candidates())
+
+        self.assertEqual([c["id"] for c in kept], ["a"])
+        self.assertEqual(usage, {"input_tokens": 1, "output_tokens": 1})
+
+    def test_missing_judgment_defaults_to_not_relevant(self):
+        """A candidate the model drops from its response is treated as
+        not relevant, not as crashing the call — same conservative
+        default traversal.py's llm_judge_relevance() uses."""
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"judgments": [{"id": "a", "relevant": True}]},  # "b" never mentioned
+                {"input_tokens": 1, "output_tokens": 1},
+            )
+            kept, _ = general_lookup.rerank("q", _patient(), self._candidates())
+
+        self.assertEqual([c["id"] for c in kept], ["a"])
+
+    def test_empty_candidates_short_circuits_with_no_llm_call(self):
+        with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
+            kept, usage = general_lookup.rerank("q", _patient(), [])
+
+        mocked_get_client.return_value.chat_json.assert_not_called()
+        self.assertEqual(kept, [])
+        self.assertEqual(usage, {"input_tokens": 0, "output_tokens": 0})
+
+    def test_lookup_falls_back_to_unfiltered_pool_if_rerank_drops_everything(self):
+        """A single-shot judgment call with no recovery hop (unlike
+        traversal.py's iterative pruning) must not silently empty the
+        whole result if it wrongly (or due to a parsing quirk) marks
+        every candidate irrelevant."""
+        rows = [
+            {"id": "a", "text": "t", "document_title": "D1", "document_id": "d1",
+             "grade": 5, "score": 0.9, "page_start": 1, "page_end": 1},
+        ]
+        with patch("app.retrieval.general_lookup.form_search_query",
+                  return_value=("q", {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+            patch("app.retrieval.general_lookup.search", side_effect=[rows, []]), \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.rerank", return_value=(
+                [], {"input_tokens": 0, "output_tokens": 0})):
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
+
+            result = general_lookup.lookup("q", _patient(), min_grade=1)
+
+        self.assertEqual({c["id"] for c in result.accumulated}, {"a"})
 
 
 if __name__ == "__main__":

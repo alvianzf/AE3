@@ -190,8 +190,24 @@ own per-document cap already had right), then sort the capped result by
 grade only for presentation — never before the cap. Each chunk's
 cosine-similarity or `ts_rank` `score` is carried through onto the final
 record (previously computed by `pgvector_store.search()` and silently
-discarded) so a future reranking pass can use it without a second round
-trip to Postgres.
+discarded).
+
+**Reranked before that cap, not after.** `general_lookup.rerank()` — one
+batched `Role.ANSWER_ENGINE` `chat_json` call judging every merged
+candidate's actual relevance to the question at once, the same pattern
+and role `traversal.py`'s `llm_judge_relevance()` already uses for
+per-hop pruning in deep_research. Found live, 2026-11-30: `score`
+(cosine similarity) and fulltext rank both measure *surface*
+similarity, not whether a passage actually answers the question for
+this patient — a passage can share vocabulary with the question while
+being about something else entirely. Candidates judged not relevant are
+dropped before the per-document cap runs, so a document's cap-worth of
+slots is spent on passages actually judged relevant, not just whichever
+ranked highest on raw similarity. A single-shot call with no recovery
+hop (unlike deep_research's iterative pruning across hops) — if it
+would drop every candidate (a wrong or over-strict verdict, or the call
+failing outright), `lookup()` falls back to the unfiltered pool rather
+than trusting one unrecoverable judgment to empty the whole result.
 
 It returns a `TraversalResult` shaped identically to the deep_research
 path (`depth_reached=0, stopped_reason="general_lookup"`, empty

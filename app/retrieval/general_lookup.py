@@ -8,7 +8,7 @@ there (mirrored at ingest time, not looked up from Neo4j).
 """
 from __future__ import annotations
 
-from ..clients.llm_client import Role, get_client
+from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
 from .pgvector_store import search, search_fulltext
@@ -16,6 +16,83 @@ from .seed_search import form_search_query
 from .traversal import TraversalResult
 
 cfg = get_config()
+
+_ZERO_USAGE = {"input_tokens": 0, "output_tokens": 0}
+
+RERANK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "judgments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "The chunk's id, verbatim."},
+                    "relevant": {"type": "boolean"},
+                },
+                "required": ["id", "relevant"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["judgments"],
+    "additionalProperties": False,
+}
+
+RERANK_SYSTEM = (
+    "You judge whether a retrieved passage actually helps answer a clinical "
+    "question, for this specific patient.\n\n"
+    "These passages were found by similarity search (embedding distance and/or "
+    "keyword match), which can surface a passage that merely shares vocabulary "
+    "with the question while being about something else entirely. Mark a "
+    "passage relevant only if it would genuinely help answer the question for "
+    "this patient — including a passage that matters *because of* this "
+    "patient's specific conditions/medications/labs, even if the question "
+    "never named them.\n\n"
+    "Judge every passage independently and return one judgment per id, using "
+    "the exact ids you were given."
+)
+
+
+def rerank(question: str, patient: PatientContext, candidates: list[dict]
+          ) -> tuple[list[dict], dict]:
+    """One batched Role.ANSWER_ENGINE chat_json call judging every
+    candidate chunk's actual relevance to the question at once —
+    general_lookup's version of traversal.py's llm_judge_relevance(),
+    same pattern, same role, same reasoning for passing NO_THINKING
+    (chat_json's forced tool_choice can't combine with thinking on
+    Anthropic anyway; see reasoner.py's _NO_THINKING comment for the
+    full story on Nebius).
+
+    Found live, 2026-11-30: `score` (cosine similarity) and fulltext
+    rank both measure surface similarity, not whether a passage
+    actually answers the question for this patient — a passage can
+    share vocabulary with the question while being about something
+    else. This judges that directly instead of trusting similarity
+    alone.
+
+    A candidate the model drops from its response, or the whole call
+    failing, is treated as "not relevant" per-candidate (same
+    conservative default traversal.py's version uses) — but the caller
+    (lookup(), below) falls back to the unfiltered pool if that
+    verdict would empty the result entirely, since this is a single
+    shot with no recovery hop, unlike traversal.py's iterative pruning.
+    """
+    if not candidates:
+        return [], dict(_ZERO_USAGE)
+    candidates_text = "\n".join(
+        f"{c['id']}: [from {c['document_title']}] {c['text'][:400]}" for c in candidates
+    )
+    prompt = (
+        f"Client context:\n{patient.as_query_text()}\n\n"
+        f"Question: {question}\n\n"
+        f"Candidate passages to judge:\n{candidates_text}"
+    )
+    result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
+        RERANK_SYSTEM, prompt, RERANK_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+    by_id = {j["id"]: j["relevant"] for j in result["judgments"]}
+    relevant_ids = {c["id"] for c in candidates if by_id.get(c["id"], False)}
+    return [c for c in candidates if c["id"] in relevant_ids], usage
 
 
 def lookup(question: str, patient: PatientContext, min_grade: int,
@@ -95,6 +172,18 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
         }
         for r in merged_rows
     ]
+    # Reranked before the per-document cap — not after — so a document's
+    # cap-worth of chunks is spent on ones actually judged relevant, not
+    # just the ones that happened to rank highest on raw similarity.
+    # Falls back to the unfiltered pool if reranking would drop
+    # everything (rerank()'s own docstring has the full reasoning).
+    reranked, rerank_usage = rerank(question, patient, accumulated)
+    if reranked:
+        accumulated = reranked
+    query_usage = {
+        "input_tokens": query_usage["input_tokens"] + rerank_usage["input_tokens"],
+        "output_tokens": query_usage["output_tokens"] + rerank_usage["output_tokens"],
+    }
     # Found live, 2026-11-30: unlike deep_research (which caps chunks per
     # document via main.py's _cap_chunks_per_document, applied to its
     # final accumulated context), general_lookup had no such cap at all —

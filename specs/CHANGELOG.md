@@ -1,5 +1,32 @@
 # Specs changelog
 
+## 2026-11-30 — general_lookup reranking (fifth follow-up)
+
+Added a reranking step to `general_lookup.lookup()`: `score` (cosine
+similarity) and fulltext rank both measure surface similarity, not
+whether a passage actually answers the question for this patient — a
+passage can share vocabulary with the question while being about
+something else entirely.
+
+- New `general_lookup.rerank()` — one batched `Role.ANSWER_ENGINE`
+  `chat_json` call judging every merged candidate's relevance at once,
+  the same pattern `traversal.py`'s `llm_judge_relevance()` already
+  uses for deep_research's per-hop pruning (reused the role rather than
+  minting a new one — no new config/provider plumbing needed). Runs
+  before the per-document cap, so a document's cap-worth of slots goes
+  to passages actually judged relevant.
+- Falls back to the unfiltered candidate pool if reranking would drop
+  every candidate — a single-shot call with no recovery hop, unlike
+  deep_research's iterative pruning across hops.
+- New `tests/test_general_lookup.py::RerankTests` (4 cases); every
+  existing general_lookup test now stubs `rerank()` as a passthrough so
+  tests not about reranking aren't coupled to its internals.
+
+Live verification blocked: production's Anthropic account is out of
+API credits (hit while verifying the prior entry's re-ingest) — this
+landed on local test coverage alone; live confirmation is pending
+billing being restored.
+
 ## 2026-11-30 — In-place library re-ingest (fourth follow-up)
 
 The two fixes below (boilerplate-stripped chunking, contextual chunk
