@@ -10,6 +10,7 @@ already taking.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
@@ -55,10 +56,19 @@ class SeedResult:
 
 
 def form_search_query(question: str, patient: PatientContext) -> tuple[str, dict]:
+    """Falls back to the raw question text on any failure (a timeout on a
+    slow draw from Nebius's shared endpoint, same risk decompose_query's
+    docstring already covers) rather than crashing the whole seed search —
+    losing the patient-conditioned query is strictly better than no seed
+    search at all."""
     prompt = f"Client context:\n{patient.as_query_text()}\n\nQuestion: {question}"
-    result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-        SEARCH_QUERY_SYSTEM, prompt, SEARCH_QUERY_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
-    return result["search_query"], usage
+    try:
+        result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
+            SEARCH_QUERY_SYSTEM, prompt, SEARCH_QUERY_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+        return result["search_query"], usage
+    except Exception as exc:
+        logging.warning("search query formation failed, searching the raw question: %s", exc)
+        return question, {"input_tokens": 0, "output_tokens": 0}
 
 
 def seed(question: str, patient: PatientContext, min_grade: int,

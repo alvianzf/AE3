@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
-from openai import OpenAI
+from openai import APITimeoutError, OpenAI
 
 from .. import core_store
 from ..config import get_config
@@ -78,6 +78,22 @@ class Role(str, Enum):
     # the local HF-classifier Checker (app/reasoning/checker.py, cfg.
     # checker_model/checker_threshold), which isn't a chat role at all.
     CHECKER = "checker_llm"
+
+
+# Role.ANSWER_ENGINE makes several small, fast judging/decomposition calls
+# per retrieval (decompose_query, rerank, seed judging, hop judging) —
+# normally 1-3s each on Qwen3-30B-Instruct. Found live, 2026-12-02: Nebius's
+# shared endpoint has real tail latency (one otherwise-identical call
+# measured 6.6s vs 99s back to back earlier this session), and at the full
+# 90s timeout a single unlucky call in that chain can single-handedly turn
+# a normally-fast retrieval phase into the dominant cost of a whole
+# request — a user reported a 2.5-minute answer where "Retrieving from the
+# library" was by far the longest step. A tighter timeout plus one fast
+# retry (chat_json, below) bounds that per-call worst case to ~2x this
+# instead of up to 90s, without touching Reasoner/Checker, which
+# legitimately need the full budget for a real answer.
+_FAST_TIMEOUT_SECONDS = 20.0
+_FAST_TIMEOUT_ROLES = {Role.ANSWER_ENGINE}
 
 
 # Anthropic model each role maps to when the provider is "anthropic" — no
@@ -184,9 +200,10 @@ class LLMClient:
         import json
 
         self._check_budget()
+        timeout = _FAST_TIMEOUT_SECONDS if self.role in _FAST_TIMEOUT_ROLES else _CHAT_TIMEOUT_SECONDS
 
         def _call():
-            response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
+            response = self._client.with_options(timeout=timeout).chat.completions.create(
                 model=self.model,
                 max_tokens=max_tokens,
                 messages=[
@@ -202,18 +219,28 @@ class LLMClient:
             return response.choices[0].message.content, response
 
         def _attempt():
-            text, response = _call()
-            if text is None:
-                return None, None
+            # A timeout on a _FAST_TIMEOUT_ROLES call is treated the same as
+            # a broken response below — one retry at the same short budget,
+            # rather than letting the first attempt's timeout propagate
+            # straight out (which is what let one slow draw on a shared
+            # endpoint cost the full _CHAT_TIMEOUT_SECONDS with no recovery).
             try:
-                return json.loads(text), response
+                text, response = _call()
+            except APITimeoutError:
+                return None, None, True
+            if text is None:
+                return None, None, False
+            try:
+                return json.loads(text), response, False
             except json.JSONDecodeError:
-                return None, None
+                return None, None, False
 
-        parsed, response = _attempt()
+        parsed, response, timed_out = _attempt()
         if parsed is None:
-            parsed, response = _attempt()
+            parsed, response, timed_out = _attempt()
         if parsed is None:
+            if timed_out:
+                raise TimeoutError(f"{self.model} ({self.role.value}) timed out twice at {timeout}s each")
             raise ValueError(f"{self.model} ({self.role.value}) returned no usable JSON (twice)")
         usage = self._usage(response)
         self._record_usage(usage)

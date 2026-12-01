@@ -15,6 +15,7 @@ logic (config.py's traversal_max_depth, default 5).
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -110,8 +111,17 @@ def llm_judge_relevance(question: str, patient: PatientContext,
         f"Already gathered (for context, not to be re-judged):\n{accumulated_text}\n\n"
         f"New candidates to judge:\n{candidates_text}"
     )
-    result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-        RELEVANCE_SYSTEM, prompt, RELEVANCE_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+    try:
+        result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
+            RELEVANCE_SYSTEM, prompt, RELEVANCE_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+    except Exception as exc:
+        # Same "not relevant, no reason given" default the per-candidate
+        # fallback below already uses, extended to a total call failure
+        # (e.g. a timeout on a slow draw from Nebius's shared endpoint) —
+        # found live, 2026-12-02: that failure mode had no try/except at
+        # all, so it crashed the whole traversal instead of just this hop.
+        logging.warning("hop relevance judging failed, treating this hop's candidates as not relevant: %s", exc)
+        return [{"relevant": False, "reason": f"judging failed: {exc}"} for _ in candidates], dict(_ZERO_USAGE)
     by_id = {j["id"]: j for j in result["judgments"]}
     # A model that drops an id from its response is treated as "not
     # relevant, no reason given" rather than crashing the hop — a partial

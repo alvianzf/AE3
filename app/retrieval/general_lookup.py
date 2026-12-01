@@ -91,8 +91,19 @@ def rerank(question: str, patient: PatientContext, candidates: list[dict]
         f"Question: {question}\n\n"
         f"Candidate passages to judge:\n{candidates_text}"
     )
-    result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-        RERANK_SYSTEM, prompt, RERANK_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+    try:
+        result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
+            RERANK_SYSTEM, prompt, RERANK_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+    except Exception as exc:
+        # The docstring above already promises "the whole call failing is
+        # treated as not relevant" (caller falls back to the unfiltered
+        # pool) — found live, 2026-12-02: that promise wasn't actually
+        # kept, there was no try/except here at all, so a real exception
+        # (e.g. a timeout on a slow draw from Nebius's shared endpoint)
+        # propagated straight out of lookup() and failed the whole
+        # request instead of degrading.
+        logging.warning("rerank failed, treating all candidates as not relevant: %s", exc)
+        return [], dict(_ZERO_USAGE)
     by_id = {j["id"]: j["relevant"] for j in result["judgments"]}
     relevant_ids = {c["id"] for c in candidates if by_id.get(c["id"], False)}
     return [c for c in candidates if c["id"] in relevant_ids], usage
