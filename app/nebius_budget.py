@@ -38,12 +38,18 @@ from . import core_store
 # this page if Nebius revises these — no live pricing API to pull from.
 #
 # Keyed by exact model string, which app/config.py lets each role's env
-# var override independently (READER_MODEL, GRAPH_BUILDER_MODEL, ...) —
-# found live, 2026-12-01: production actually runs zai-org/GLM-5.3-Flash
-# and moonshotai/Kimi-K3 for most roles, not the Qwen defaults below,
-# via env overrides. Both are included so a reconfigured role doesn't
-# silently track as free spend. See record_cost()'s unknown-model warning
-# for what happens when a role points at a model not listed here at all.
+# var override independently (READER_MODEL, GRAPH_BUILDER_MODEL, ...).
+# Found live, 2026-12-01: GLM-5.3-Flash and Kimi-K3 both have hidden
+# chain-of-thought that no tried extra_body shape actually disables on
+# this account, making them unsuitable for the fast, high-call-volume
+# roles (Answer Engine/Checker) — RETRIEVAL_MODEL and CHECKER_LLM_MODEL
+# are back on Qwen3-30B-A3B-Instruct-2507 (confirmed no hidden reasoning,
+# ~0.2-0.3s/call) for that reason; Kimi-K3 stays on REASONER_MODEL (the
+# one call where thinking is wanted) and GLM-5.3-Flash/DeepSeek on
+# READER_MODEL/GRAPH_BUILDER_MODEL. All are kept priced here regardless
+# of which role currently uses which, so a reconfigured role never
+# silently tracks as free spend — see record_cost()'s unknown-model
+# warning for what happens when one points at a model not listed here.
 PRICING_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     "Qwen/Qwen3-30B-A3B-Instruct-2507": (0.10, 0.30),
     "Qwen/Qwen3-235B-A22B-Instruct-2507": (0.20, 0.60),
