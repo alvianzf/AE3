@@ -177,18 +177,21 @@ svg { flex: 0 0 auto; }
   --portal-surface-border: color-mix(in srgb, var(--line) 75%, rgba(255, 255, 255, 0.85));
   --portal-island-shadow: none;
   --glass-blur: blur(16px); --glass-border: var(--line); --glass-sheen: rgba(255, 255, 255, 0.4);
-  /* Shape: the landing page is soft and rounded throughout (20-28px card/
-     panel radius, fully pill buttons) — the dashboards used to be a
-     flatter, tighter system (10/16px, rectangular buttons). Rounds every
-     surface up to match; --btn-r is new (pill, 999px) since Button.svelte
-     previously had no radius token of its own and just used --r directly. */
-  --r: 12px; --r-lg: 22px; --btn-r: 999px;
+  /* Shape: softer and more rounded than the dashboards' old flat, tighter
+     system (10/16px, rectangular buttons) to read as the same product as
+     the landing page — but found live, 2026-12-01: the landing page's
+     full 20-28px card radius was too much on cards/panels actually
+     holding content (inner elements visibly clipped at the corners), so
+     this settles short of that rather than matching it exactly. --btn-r
+     is new (pill, 999px) since Button.svelte previously had no radius
+     token of its own and just used --r directly. */
+  --r: 12px; --r-lg: 16px; --btn-r: 999px;
   --shadow: 0 0 #0000; --shadow-lg: 0 0 #0000;
   --ok: #059669; --ok-soft: #ecfdf5;
   --warn: #d97706; --warn-soft: #fffbeb;
   --danger: #dc2626; --danger-soft: #fef2f2;
   --rail-w: 15rem; --rail-ink: #f4f2ed;
-  --sheet-inset: .75rem; --sheet-radius: 28px;
+  --sheet-inset: .75rem; --sheet-radius: 20px;
   --weight-bold: 650;
   /* Component hooks: the shared components read these with their original
      look as the fallback, so public pages are unchanged. */
@@ -201,9 +204,9 @@ svg { flex: 0 0 auto; }
   --tabs-bg: var(--track); --tabs-pad: 4px; --tabs-r: 999px; --tabs-line: none;
   --tab-pad: .45rem .95rem; --tab-r: 999px; --tab-on-bg: var(--panel); --tab-on-ink: var(--ink); --tab-on-shadow: none; --tab-on-line: transparent;
   --tabs-display: inline-flex;
-  --tile-r: 22px; --tile-ico-r: 16px; --tile-ico: 2.75rem; --tile-ico-bg: var(--accent-soft); --tile-ico-bg-warn: var(--warn-soft);
+  --tile-r: 16px; --tile-ico-r: 16px; --tile-ico: 2.75rem; --tile-ico-bg: var(--accent-soft); --tile-ico-bg-warn: var(--warn-soft);
   --tile-val: 1.75rem; --tile-hover: translateY(-2px); --shadow-tile: none;
-  --table-r: 20px; --table-bg: var(--panel); --table-head-bg: var(--panel-2); --table-ring: 0 0 0 1px var(--line), var(--shadow);
+  --table-r: 16px; --table-bg: var(--panel); --table-head-bg: var(--panel-2); --table-ring: 0 0 0 1px var(--line), var(--shadow);
   --empty-ico-bg: var(--accent-soft); --empty-ico-border: transparent; --empty-ico-ink: var(--accent-ink);
   --chip-neutral-bg: #f1efe9; --chip-neutral-ink: var(--ink-2); --chip-neutral-border: transparent;
   --field-focus: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
