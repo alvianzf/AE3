@@ -24,6 +24,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
@@ -438,6 +439,22 @@ def _extract_pages_from_path(filename: str, path: Path) -> list[tuple[int | None
 def _media_type(filename: str) -> str:
     """Fallback when the browser sent no content type on the upload."""
     return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+def _content_disposition(disposition: str, filename: str) -> str:
+    """A download/preview's Content-Disposition header value, safe for an
+    uploaded filename containing anything — found live, 2026-12-02: an em
+    dash (or any other character outside latin-1) in a plain
+    `filename="..."` crashed the whole response, since HTTP headers are
+    latin-1-encoded (Starlette's init_headers) — a 500 on every citation
+    pointing at that document, not just a cosmetic filename issue. The
+    ASCII-only `filename` stays for clients that don't understand the
+    extended form; `filename*=UTF-8''...` (RFC 6266) carries the real name
+    for those that do, rather than silently mangling or dropping it."""
+    raw = Path(filename).name
+    ascii_fallback = "".join(c for c in raw if c.isprintable() and c != '"' and ord(c) < 128) or "file"
+    utf8_name = urllib.parse.quote(raw, safe="")
+    return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_name}"
 
 
 def _locator(p: dict) -> str:
@@ -1104,13 +1121,12 @@ def staged_file(
     if path is None:
         raise HTTPException(404, "the file is no longer on disk")
     # Same inline-preview/nosniff reasoning as GET /api/sources/{id}/original.
-    safe = "".join(c for c in Path(staged["filename"]).name if c.isprintable() and c != '"')
     media_type = staged["media_type"] or _media_type(staged["filename"])
     disposition = ("inline" if media_type in ("application/pdf", "text/plain")
                    else "attachment")
     return FileResponse(
         path, media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{safe}"',
+        headers={"Content-Disposition": _content_disposition(disposition, staged["filename"]),
                  "X-Content-Type-Options": "nosniff"},
     )
 
@@ -1837,9 +1853,6 @@ def download_source(source_id: str, _caller: dict = Depends(auth.require_admin_o
     path = originals.path(source_id, name) if name else None
     if path is None:
         raise HTTPException(404, "no original file was kept for this source")
-    # The filename came off the wire, so strip what would break — or forge — the
-    # header before echoing it back.
-    safe = "".join(c for c in Path(name).name if c.isprintable() and c != '"')
     media_type = source.get("original_media_type") or _media_type(name)
     # The media type is uploader-supplied and we serve from the app's own origin,
     # so anything but the two types we actually want to preview is a download.
@@ -1850,7 +1863,7 @@ def download_source(source_id: str, _caller: dict = Depends(auth.require_admin_o
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{safe}"',
+        headers={"Content-Disposition": _content_disposition(disposition, name),
                  "X-Content-Type-Options": "nosniff"},
     )
 
@@ -4966,7 +4979,6 @@ def _serve_uploaded_file(practitioner_id: str, file_id: str, client_id: str | No
     path = Path(row["storage_path"])
     if not path.is_file():
         raise HTTPException(404, "the file is no longer on disk")
-    safe = "".join(c for c in Path(row["original_name"]).name if c.isprintable() and c != '"')
     media_type = row.get("media_type") or _media_type(row["original_name"])
     # Same reasoning as GET /api/sources/{id}/original: only preview types
     # we control the rendering of; anything else downloads instead of
@@ -4975,7 +4987,7 @@ def _serve_uploaded_file(practitioner_id: str, file_id: str, client_id: str | No
                    else "attachment")
     return FileResponse(
         path, media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{safe}"',
+        headers={"Content-Disposition": _content_disposition(disposition, row["original_name"]),
                  "X-Content-Type-Options": "nosniff"},
     )
 
