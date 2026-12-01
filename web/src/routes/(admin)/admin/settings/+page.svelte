@@ -1091,7 +1091,7 @@
 		border-radius: var(--r);
 		border: 1px solid var(--accent);
 		background: var(--accent);
-		color: var(--accent-ink);
+		color: #ffffff;
 		font-size: var(--text-sm);
 		font-weight: 600;
 		cursor: pointer;
