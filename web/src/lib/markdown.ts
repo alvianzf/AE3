@@ -16,12 +16,6 @@ marked.setOptions({ breaks: true, gfm: true });
 // button.
 const CITE_GROUP = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
 
-// The citation chip shows the source's own title, truncated — not the
-// [1] marker the Reasoner writes inline. That marker is purely the LLM's
-// internal way of pointing at one of the numbered sources it was given; a
-// reader never needs to see "1," they need to see what the citation
-// actually is.
-const TITLE_TRUNCATE = 10;
 
 // Consult Draft Editor: an AI-drafted document is saved as plain HTML
 // (session_documents.content), not re-rendered from Markdown + a live
@@ -93,8 +87,12 @@ export function renderAnswerHtml(text: string, sourceTitles: Map<string, string>
 				if (!/^\d+$/.test(label)) return raw;
 				const title = sourceTitles.get(label);
 				if (title === undefined) return '';
-				const truncated = title.length > TITLE_TRUNCATE ? title.slice(0, TITLE_TRUNCATE) + '…' : title;
-				return `<sup><button type="button" class="cite" data-cite="${label}">${truncated}</button></sup>`;
+				// Just the citation number, not the source's title inline —
+				// found live, 2026-12-02: a truncated-title chip sitting mid-
+				// sentence read as clutter and broke the sentence's flow.
+				// The full title is still one hover away via `title=`, same
+				// as a footnote/reference number in print.
+				return `<sup><button type="button" class="cite" data-cite="${label}" title="${escapeHtml(title)}">${label}</button></sup>`;
 			})
 			.join(' ');
 	});

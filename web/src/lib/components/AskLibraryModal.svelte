@@ -26,6 +26,22 @@
 	function submit(e: Event) {
 		askLibrary.ask(e);
 	}
+
+	// Citation markers ([1]/[2]…) render as numbered buttons ($lib/markdown.ts)
+	// but had no click handler at all here — found live, 2026-12-02: unlike
+	// the consult page (which at least scrolled to a sources accordion),
+	// this modal has no sources list, so clicking one genuinely did
+	// nothing. Opens the source directly, same action/URL shape as
+	// consult/+page.svelte's openInLibrary().
+	function onAnswerClick(e: MouseEvent, t: any) {
+		const btn = (e.target as HTMLElement).closest('.cite') as HTMLElement | null;
+		if (!btn) return;
+		const s = (t.sources ?? []).find((src: any) => src.label === btn.dataset.cite);
+		if (s?.kind === 'chunk' && s.document_id) {
+			const url = `/practitioner/knowledge/${s.document_id}?locator=${encodeURIComponent(s.locator ?? '')}`;
+			window.open(url, '_blank', 'noopener');
+		}
+	}
 </script>
 
 {#if askLibrary.expanded}
@@ -48,7 +64,10 @@
 				{#each askLibrary.turns as t (t.id)}
 					<div class="al-turn">
 						<p class="al-turn-q">{t.question}</p>
-						<div class="al-turn-a">{@html renderAnswerHtml(t.answer, new Map((t.sources ?? []).map((s: any) => [s.label, s.title])))}</div>
+						<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+						<div class="al-turn-a" onclick={(e) => onAnswerClick(e, t)}>
+							{@html renderAnswerHtml(t.answer, new Map((t.sources ?? []).map((s: any) => [s.label, s.title])))}
+						</div>
 						{#if t.searched?.length}
 							<p class="al-turn-meta">{t.searched.length} source{t.searched.length === 1 ? '' : 's'} searched</p>
 						{/if}

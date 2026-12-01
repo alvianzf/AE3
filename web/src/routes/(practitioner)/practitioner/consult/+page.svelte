@@ -425,10 +425,25 @@
 		return renderAnswerHtml(t.answer, titles);
 	}
 
-	function onAnswerClick(e: MouseEvent) {
+	function onAnswerClick(e: MouseEvent, t: any) {
 		const btn = (e.target as HTMLElement).closest('.cite') as HTMLElement | null;
 		if (!btn) return;
-		document.getElementById(`source-${btn.dataset.cite}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		const label = btn.dataset.cite;
+		const s = (t.sources ?? []).find((src: any) => src.label === label);
+		// Found live, 2026-12-02: the old behavior only scrolled to the
+		// sources accordion entry — which sat collapsed by default, so the
+		// click visibly did nothing most of the time. A chunk citation has
+		// a real document + passage to jump to, so open it directly, the
+		// same action the accordion's own "open in library" button already
+		// does. Only an entity-kind source (no single document) still
+		// falls back to expanding the accordion and scrolling to it.
+		if (s?.kind === 'chunk' && s.document_id) {
+			openInLibrary(s);
+			return;
+		}
+		const el = document.getElementById(`source-${label}`);
+		el?.closest('details')?.setAttribute('open', '');
+		el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 	}
 
 	// Opens in a new tab, already scrolled to the exact passage/page this
@@ -691,7 +706,7 @@
 		{#if t.answered_at}<span class="ts">{timeLabel(t.answered_at)}</span>{/if}
 	</div>
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="answer" onclick={onAnswerClick}>{@html answerHtml(t)}</div>
+	<div class="answer" onclick={(e) => onAnswerClick(e, t)}>{@html answerHtml(t)}</div>
 
 	{#if t.check?.unsupported?.length}
 		{#if t.retrieval_mode === 'turbo'}
