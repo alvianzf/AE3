@@ -72,7 +72,7 @@ Path(cfg.photos_path).mkdir(parents=True, exist_ok=True)
 _USAGE_SAMPLE_INTERVAL_S = 60
 _USAGE_HISTORY_MAX = 180  # 3 hours at the interval above
 
-from app import token_tracker
+from app import nebius_budget, token_tracker
 _usage_history: list[dict] = token_tracker.generate_baseline_history(n_samples=120, interval_s=_USAGE_SAMPLE_INTERVAL_S)
 
 
@@ -2480,6 +2480,34 @@ def superadmin_set_llm_provider(
         raise HTTPException(400, str(exc))
     core_store.log("superadmin", "llm provider changed", body.provider)
     return {"provider": get_llm_provider()}
+
+
+@app.get("/api/superadmin/nebius-budget")
+def superadmin_get_nebius_budget(_: dict = Depends(auth.require_superadmin)) -> dict:
+    """Estimated Nebius spend against a manually-entered balance (Nebius
+    has no live balance API) — see app/nebius_budget.py's module
+    docstring. balance_usd/spent_usd/remaining_usd/pct_used/over_budget;
+    over_budget means every further Nebius-routed call (every role when
+    the LLM provider is "nebius", plus Role.EMBEDDER always) is currently
+    being refused until a superadmin updates the balance below."""
+    return nebius_budget.get_status()
+
+
+class NebiusBalanceUpdate(BaseModel):
+    balance_usd: float
+
+
+@app.post("/api/superadmin/nebius-budget")
+def superadmin_set_nebius_budget(
+    body: NebiusBalanceUpdate, _: dict = Depends(auth.require_superadmin),
+) -> dict:
+    """Records the real current Nebius balance (read off the Nebius
+    dashboard) and resets the spend counter + 50/75/90% alert state to
+    start tracking clean from this reading."""
+    try:
+        return nebius_budget.set_balance(body.balance_usd)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get("/api/superadmin/audit-log")

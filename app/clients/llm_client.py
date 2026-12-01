@@ -141,6 +141,16 @@ class LLMClient:
         self.model = self._rc.model
         self._client = OpenAI(base_url=self._rc.base_url, api_key=self._rc.api_key)
 
+    @staticmethod
+    def _check_budget() -> None:
+        """Every LLMClient call is a Nebius call (AnthropicLLMClient is a
+        separate class entirely) — raises NebiusBudgetExhausted before
+        placing the request if tracked spend has already reached the
+        configured balance. See app/nebius_budget.py's module docstring
+        for why this is manual-balance-based, not a live Nebius check."""
+        from app.nebius_budget import check_budget
+        check_budget()
+
     def chat_json(self, system: str, prompt: str, schema: dict,
                   max_tokens: int = 20_000, extra_body: dict | None = None) -> tuple[dict, dict]:
         """One structured-output call. Returns (parsed_dict, usage).
@@ -173,6 +183,8 @@ class LLMClient:
         """
         import json
 
+        self._check_budget()
+
         def _call():
             response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
                 model=self.model,
@@ -204,11 +216,7 @@ class LLMClient:
         if parsed is None:
             raise ValueError(f"{self.model} ({self.role.value}) returned no usable JSON (twice)")
         usage = self._usage(response)
-        try:
-            from app.token_tracker import record_tokens
-            record_tokens(self.role, usage.get("input_tokens", 0), usage.get("output_tokens", 0), self.model)
-        except Exception:
-            pass
+        self._record_usage(usage)
         return parsed, usage
 
     def chat_text(self, system: str, prompt: str, max_tokens: int = 100_000,
@@ -226,6 +234,7 @@ class LLMClient:
         to know which models need which fields — this method stays a
         thin, generic passthrough rather than special-casing a model name.
         """
+        self._check_budget()
         response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
             model=self.model,
             max_tokens=max_tokens,
@@ -237,11 +246,7 @@ class LLMClient:
         )
         text = (response.choices[0].message.content or "").strip()
         usage = self._usage(response)
-        try:
-            from app.token_tracker import record_tokens
-            record_tokens(self.role, usage.get("input_tokens", 0), usage.get("output_tokens", 0), self.model)
-        except Exception:
-            pass
+        self._record_usage(usage)
         return text, usage
 
     def chat_text_stream(self, system: str, prompt: str, max_tokens: int = 100_000,
@@ -263,6 +268,7 @@ class LLMClient:
         tracking is best-effort already (see the try/except around
         record_tokens below).
         """
+        self._check_budget()
         stream = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
             model=self.model, max_tokens=max_tokens,
             messages=[
@@ -344,6 +350,7 @@ class LLMClient:
         loop_extra_body = {**(extra_body or {}), "prompt_cache_key": cache_key}
 
         for _turn in range(max_turns):
+            self._check_budget()
             response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
                 model=self.model, max_tokens=20_000, messages=messages,
                 tools=openai_tools, extra_body=loop_extra_body,
@@ -388,23 +395,27 @@ class LLMClient:
         return None, trace, total_usage
 
     def _record_usage(self, usage: dict) -> None:
+        inp = usage.get("input_tokens", 0)
+        out = usage.get("output_tokens", 0)
         try:
             from app.token_tracker import record_tokens
-            record_tokens(self.role, usage.get("input_tokens", 0), usage.get("output_tokens", 0), self.model)
+            record_tokens(self.role, inp, out, self.model)
+        except Exception:
+            pass
+        try:
+            from app.nebius_budget import record_cost
+            record_cost(self.model, inp, out)
         except Exception:
             pass
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        self._check_budget()
         response = self._client.with_options(timeout=_EMBED_TIMEOUT_SECONDS).embeddings.create(
             model=self.model, input=texts)
-        try:
-            from app.token_tracker import record_tokens
-            est_tokens = sum(max(1, len(t.split()) * 2) for t in texts)
-            record_tokens(self.role, est_tokens, 0, self.model)
-        except Exception:
-            pass
+        est_tokens = sum(max(1, len(t.split()) * 2) for t in texts)
+        self._record_usage({"input_tokens": est_tokens, "output_tokens": 0})
         return [d.embedding for d in response.data]
 
     def ping(self) -> None:

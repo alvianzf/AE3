@@ -30,6 +30,36 @@
 		}
 	}
 
+	// Superadmin Nebius budget
+	let nebiusBudget = $state(data.nebiusBudget);
+	$effect(() => { nebiusBudget = data.nebiusBudget; });
+	let balanceInput = $state(nebiusBudget ? String(nebiusBudget.balance_usd) : '');
+	$effect(() => { balanceInput = nebiusBudget ? String(nebiusBudget.balance_usd) : ''; });
+	let savingBalance = $state(false);
+
+	async function saveBalance() {
+		const parsed = Number(balanceInput);
+		if (!Number.isFinite(parsed) || parsed < 0) {
+			toast('Enter a balance of $0 or more.', 'alert');
+			return;
+		}
+		savingBalance = true;
+		try {
+			nebiusBudget = await post(fetch, '/superadmin/nebius-budget', { balance_usd: parsed });
+			toast(`Nebius balance set to $${parsed.toFixed(2)} — spend counter reset to $0.`);
+		} catch (err: any) {
+			toast(err.message, 'alert');
+		} finally {
+			savingBalance = false;
+		}
+	}
+
+	function budgetTone(pct: number): 'ok' | 'warn' | 'danger' {
+		if (pct >= 90) return 'danger';
+		if (pct >= 50) return 'warn';
+		return 'ok';
+	}
+
 	const health = $derived(data.health);
 	const checks = $derived.by(() => {
 		if (!health) return [];
@@ -433,6 +463,76 @@
 				disabled={switchingProvider}
 				label="Use Anthropic for the AI team's chat roles"
 			/>
+		</section>
+
+		<!-- Superadmin Nebius Budget -->
+		<section class="block">
+			<div class="block-head">
+				<span class="block-ico"><Icon name="bolt" size={16} /></span>
+				<div>
+					<h2>Nebius budget</h2>
+					<p class="section-sub">
+						Estimated Nebius spend against a manually-entered balance. Nebius has no live
+						balance API, so this tracks token usage against whatever balance you last
+						confirmed here — read the real figure off the Nebius dashboard and enter it
+						below whenever you check or top it up.
+					</p>
+				</div>
+				{#if nebiusBudget}
+					<Chip tone={nebiusBudget.over_budget ? 'danger' : budgetTone(nebiusBudget.pct_used)}>
+						{nebiusBudget.over_budget ? 'requests blocked' : `${nebiusBudget.pct_used}% used`}
+					</Chip>
+				{/if}
+			</div>
+
+			{#if nebiusBudget}
+				<div class="budget-stats">
+					<div class="budget-stat">
+						<span class="budget-stat-lbl">Balance</span>
+						<span class="budget-stat-val">${nebiusBudget.balance_usd.toFixed(2)}</span>
+					</div>
+					<div class="budget-stat">
+						<span class="budget-stat-lbl">Spent (est.)</span>
+						<span class="budget-stat-val">${nebiusBudget.spent_usd.toFixed(2)}</span>
+					</div>
+					<div class="budget-stat">
+						<span class="budget-stat-lbl">Remaining</span>
+						<span class="budget-stat-val">${nebiusBudget.remaining_usd.toFixed(2)}</span>
+					</div>
+				</div>
+
+				<div class="share-bar-bg budget-bar-bg">
+					<div
+						class="share-bar-fill"
+						style:width="{Math.min(100, nebiusBudget.pct_used)}%"
+						style:background={nebiusBudget.over_budget
+							? 'var(--danger)'
+							: nebiusBudget.pct_used >= 50
+								? 'var(--warn)'
+								: 'var(--ok)'}
+					></div>
+				</div>
+				<p class="hint">Alerts fire once (via the audit log) each time spend crosses 50%, 75% and 90% of the balance. At 100%, every further Nebius-routed request — all chat roles when the provider toggle above is "Nebius", plus the Embedder always — is refused until the balance is updated here.</p>
+
+				{#if nebiusBudget.over_budget}
+					<p class="hint budget-danger-hint">Nebius requests are currently blocked — update the balance below once you've topped up or confirmed the real figure.</p>
+				{/if}
+			{/if}
+
+			<div class="budget-form">
+				<label for="nebius-balance-input" class="budget-form-lbl">New balance (USD)</label>
+				<input
+					id="nebius-balance-input"
+					type="number"
+					min="0"
+					step="0.01"
+					bind:value={balanceInput}
+					disabled={savingBalance}
+				/>
+				<button type="button" class="budget-save-btn" onclick={saveBalance} disabled={savingBalance}>
+					{savingBalance ? 'Saving…' : 'Update balance'}
+				</button>
+			</div>
 		</section>
 	{/if}
 
@@ -915,6 +1015,91 @@
 		background: var(--panel-2);
 		color: var(--ink);
 		font-weight: 600;
+	}
+
+	/* NEBIUS BUDGET */
+	.budget-stats {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+		gap: var(--space-3);
+		margin-bottom: var(--space-3);
+	}
+
+	.budget-stat {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		padding: 0.6rem 0.8rem;
+		border: 1px solid var(--line);
+		border-radius: var(--r);
+		background: var(--panel);
+	}
+
+	.budget-stat-lbl {
+		font-size: 0.72rem;
+		text-transform: uppercase;
+		letter-spacing: 0.03em;
+		color: var(--ink-2);
+		font-weight: 500;
+	}
+
+	.budget-stat-val {
+		font-size: var(--text-base);
+		font-weight: 700;
+		color: var(--ink);
+		font-family: monospace;
+	}
+
+	.budget-bar-bg {
+		height: 10px;
+		margin-bottom: var(--space-3);
+	}
+
+	.budget-danger-hint {
+		color: var(--danger);
+		font-weight: 600;
+	}
+
+	.budget-form {
+		display: flex;
+		align-items: flex-end;
+		gap: var(--space-3);
+		margin-top: var(--space-3);
+		flex-wrap: wrap;
+	}
+
+	.budget-form-lbl {
+		font-size: var(--text-xs);
+		font-weight: 600;
+		color: var(--ink-2);
+		display: block;
+		margin-bottom: 0.3rem;
+	}
+
+	.budget-form input[type='number'] {
+		padding: 0.45rem 0.65rem;
+		border: 1px solid var(--line);
+		border-radius: var(--r);
+		background: var(--panel);
+		color: var(--ink);
+		font-size: var(--text-sm);
+		width: 10rem;
+	}
+
+	.budget-save-btn {
+		padding: 0.5rem 1rem;
+		border-radius: var(--r);
+		border: 1px solid var(--accent);
+		background: var(--accent);
+		color: var(--accent-ink);
+		font-size: var(--text-sm);
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.budget-save-btn:disabled {
+		opacity: 0.6;
+		cursor: default;
 	}
 
 	/* SYSTEM USAGE GRID */
