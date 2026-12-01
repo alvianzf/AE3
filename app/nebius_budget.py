@@ -50,6 +50,12 @@ PRICING_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     "Qwen/Qwen3-Embedding-8B": (0.01, 0.0),
     "zai-org/GLM-5.3-Flash": (0.15, 0.5),
     "moonshotai/Kimi-K3": (3.00, 15.00),
+    # GRAPH_BUILDER_MODEL's replacement for the inaccessible
+    # Qwen3-235B-A22B-Instruct-2507, 2026-12-01 — see nebius_budget's
+    # CHANGELOG-equivalent discussion: that model isn't in this account's
+    # catalog at all (confirmed via models.list(), not just a 403 on a
+    # listed model), so this is a real model swap, not a pricing-only fix.
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.30, 1.20),
 }
 
 ALERT_THRESHOLDS_PCT = (50, 75, 90)
