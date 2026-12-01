@@ -6,14 +6,22 @@ import { PUBLIC_API_BASE } from '$env/static/public';
 export type ConsultEvent =
 	| { event: 'agent_start'; agent: string }
 	| {
+			// Two shapes share this event: sent once per hop right before the
+			// (often 60-100s+) relevance-judging call, with only `checking`
+			// set — the sources about to be considered; and once per hop
+			// after it completes, with `candidates`/`relevant`/`accumulated`/
+			// `duration_s`/`kept` set — the sources actually kept. Branch on
+			// which fields are present, not on a separate event name.
 			event: 'agent_progress';
 			agent: string;
 			hop: number;
 			max_depth: number;
-			candidates: number;
-			relevant: number;
-			accumulated: number;
-			duration_s: number;
+			checking?: string[];
+			candidates?: number;
+			relevant?: number;
+			accumulated?: number;
+			duration_s?: number;
+			kept?: string[];
 	  }
 	| { event: 'agent_done'; agent: string; input_tokens: number; output_tokens: number; duration_s: number }
 	| { event: 'answer_delta'; text: string }

@@ -76,7 +76,9 @@ async function ask(e?: Event) {
 			if (ev.event === 'agent_start') {
 				steps = [...steps, { agent: ev.agent, status: 'running' }];
 			} else if (ev.event === 'agent_progress') {
-				const progress = `hop ${ev.hop}/${ev.max_depth} · ${ev.relevant}/${ev.candidates} relevant`;
+				const progress = ev.checking
+					? `hop ${ev.hop}/${ev.max_depth} · checking ${ev.checking.length} source${ev.checking.length === 1 ? '' : 's'}…`
+					: `hop ${ev.hop}/${ev.max_depth} · ${ev.relevant}/${ev.candidates} relevant`;
 				steps = steps.map((s) => (s.agent === ev.agent && s.status === 'running' ? { ...s, progress } : s));
 			} else if (ev.event === 'agent_done') {
 				steps = steps.map((s) => (s.agent === ev.agent && s.status === 'running' ? { ...s, status: 'done' } : s));

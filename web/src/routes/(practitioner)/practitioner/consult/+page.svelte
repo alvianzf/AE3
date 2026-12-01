@@ -375,7 +375,15 @@
 	// immediately (GPT/Claude both echo the user's message before the
 	// answer exists) instead of waiting for the SSE stream's `result` event.
 	let pendingQuestion = $state('');
-	let steps = $state<{ agent: string; status: 'running' | 'done' | 'error'; input_tokens?: number; output_tokens?: number; duration_s?: number; progress?: string }[]>([]);
+	let steps = $state<{
+		agent: string; status: 'running' | 'done' | 'error';
+		input_tokens?: number; output_tokens?: number; duration_s?: number; progress?: string;
+		// Short source titles for a hop in progress — `checking` while the
+		// relevance-judging call is in flight (what's being considered),
+		// replaced by `kept` once it completes (what survived) — see
+		// consultStream.ts's agent_progress docstring for the two shapes.
+		checking?: string[]; kept?: string[];
+	}[]>([]);
 	// The Reasoner's answer text as it streams in (answer_delta events) —
 	// shown live in place of the generic "Answering…" spinner, the same
 	// progressive-text experience GPT/Claude chat gives. Cleared once the
@@ -561,10 +569,25 @@
 					// A traversal hop is a real ~60-100s round-trip each — without
 					// this, "running…" sat unchanged for the whole multi-minute
 					// span, indistinguishable from the request actually being stuck.
-					const progress = `hop ${ev.hop}/${ev.max_depth} · ${ev.relevant}/${ev.candidates} relevant · ${ev.duration_s}s`;
-					steps = steps.map((s) =>
-						s.agent === ev.agent && s.status === 'running' ? { ...s, progress } : s
-					);
+					if (ev.checking) {
+						// Sent right before the judging call starts — the
+						// expensive, silent part of a hop — so there's
+						// something to show for the whole span, not just
+						// once it's done.
+						const progress = `hop ${ev.hop}/${ev.max_depth} · checking ${ev.checking.length} source${ev.checking.length === 1 ? '' : 's'}…`;
+						steps = steps.map((s) =>
+							s.agent === ev.agent && s.status === 'running'
+								? { ...s, progress, checking: ev.checking, kept: undefined }
+								: s
+						);
+					} else {
+						const progress = `hop ${ev.hop}/${ev.max_depth} · ${ev.relevant}/${ev.candidates} relevant · ${ev.duration_s}s`;
+						steps = steps.map((s) =>
+							s.agent === ev.agent && s.status === 'running'
+								? { ...s, progress, checking: undefined, kept: ev.kept }
+								: s
+						);
+					}
 				} else if (ev.event === 'agent_done') {
 					steps = steps.map((s) =>
 						s.agent === ev.agent && s.status === 'running'
@@ -950,6 +973,17 @@
 										<span class="hint">{s.progress ?? 'running…'}</span>
 									{/if}
 								</div>
+								{#if s.status === 'running' && (s.checking?.length || s.kept?.length)}
+									{@const labels = s.checking ?? s.kept ?? []}
+									{@const shown = labels.slice(0, 5)}
+									<!-- Real source titles, not just a count — lets the
+									     practitioner see what's actually being looked at
+									     during a hop that can take 60-100s+, same spirit
+									     as the thinking panel below. -->
+									<p class="step-sources">
+										{s.checking ? 'Checking: ' : 'Kept: '}{shown.join(', ')}{labels.length > shown.length ? `, +${labels.length - shown.length} more` : ''}
+									</p>
+								{/if}
 							</div>
 						{/if}
 						{#if streamingThinking && !streamingAnswer}
@@ -1368,6 +1402,10 @@
 	.step.error .dot { background: var(--danger); animation: none; }
 	.step.error .hint { color: var(--danger); }
 	@keyframes spin { to { transform: rotate(360deg); } }
+	.step-sources {
+		margin: .2rem 0 0 1.3rem; font-size: var(--text-xs); color: var(--muted);
+		overflow-wrap: break-word;
+	}
 
 	/* Raw chain-of-thought — deliberately distinct from .bubble-a.streaming
 	   (dashed border, muted/italic text, warn-tinted label) so it can never

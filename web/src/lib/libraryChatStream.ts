@@ -9,14 +9,18 @@ import { PUBLIC_API_BASE } from '$env/static/public';
 export type LibraryChatEvent =
 	| { event: 'agent_start'; agent: string }
 	| {
+			// See consultStream.ts's identical event for the two shapes
+			// (hop-start "checking" vs hop-done "kept").
 			event: 'agent_progress';
 			agent: string;
 			hop: number;
 			max_depth: number;
-			candidates: number;
-			relevant: number;
-			accumulated: number;
-			duration_s: number;
+			checking?: string[];
+			candidates?: number;
+			relevant?: number;
+			accumulated?: number;
+			duration_s?: number;
+			kept?: string[];
 	  }
 	| { event: 'agent_done'; agent: string; input_tokens: number; output_tokens: number; duration_s: number }
 	| { event: 'answer_delta'; text: string }

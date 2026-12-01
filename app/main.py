@@ -3666,7 +3666,14 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                 # for the whole span (specs/v5, live: 90-100s+ on one question).
                 hop_t0 = time.monotonic()
                 for hop_event, hop_payload in retriever.retrieve_streaming(question, patient, seed_result):
-                    if hop_event == "hop":
+                    if hop_event == "hop_start":
+                        # Reported before the judge_fn call, which is the
+                        # expensive part of a hop (60-100s+) — otherwise
+                        # the UI shows nothing for that whole span.
+                        yield _sse({"event": "agent_progress", "agent": "traversal",
+                                   "hop": hop_payload.hop, "max_depth": hop_payload.max_depth,
+                                   "checking": hop_payload.checking_labels})
+                    elif hop_event == "hop":
                         hop_dt = round(time.monotonic() - hop_t0, 2)
                         hop_t0 = time.monotonic()
                         yield _sse({"event": "agent_progress", "agent": "traversal",
@@ -3674,7 +3681,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                                    "candidates": hop_payload.candidates,
                                    "relevant": hop_payload.relevant,
                                    "accumulated": hop_payload.accumulated,
-                                   "duration_s": hop_dt})
+                                   "duration_s": hop_dt, "kept": hop_payload.kept_labels})
                     else:
                         traversal = hop_payload
                 # Applied once, after stage 2 finishes, over the whole
@@ -4006,12 +4013,17 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                                                     folder=body.folder, topic=body.topic)
                 traversal = None
                 for hop_event, hop_payload in retriever.retrieve_streaming(question, patient, seed_result):
-                    if hop_event == "hop":
+                    if hop_event == "hop_start":
+                        yield _sse({"event": "agent_progress", "agent": "traversal",
+                                   "hop": hop_payload.hop, "max_depth": hop_payload.max_depth,
+                                   "checking": hop_payload.checking_labels})
+                    elif hop_event == "hop":
                         yield _sse({"event": "agent_progress", "agent": "traversal",
                                    "hop": hop_payload.hop, "max_depth": hop_payload.max_depth,
                                    "candidates": hop_payload.candidates, "relevant": hop_payload.relevant,
                                    "accumulated": hop_payload.accumulated,
-                                   "duration_s": round(time.monotonic() - t0, 2)})
+                                   "duration_s": round(time.monotonic() - t0, 2),
+                                   "kept": hop_payload.kept_labels})
                     else:
                         traversal = hop_payload
                 traversal.accumulated = _cap_chunks_per_document(

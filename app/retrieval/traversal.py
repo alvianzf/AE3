@@ -69,6 +69,16 @@ def _candidate_label(c: dict) -> str:
     return f"[entity: {store.node_type(c)}] {c.get('name', c['id'])}"
 
 
+def _display_label(c: dict) -> str:
+    """Short, UI-facing title for a candidate — unlike _candidate_label
+    (verbose, built for the judge prompt), this is what a practitioner
+    reads live while a hop is running, so just the document title or
+    entity name, no excerpt text."""
+    if store.is_chunk(c):
+        return c.get("document_title", "unknown source")
+    return c.get("name", c["id"])
+
+
 _ZERO_USAGE = {"input_tokens": 0, "output_tokens": 0}
 
 
@@ -125,12 +135,30 @@ class HopLogEntry:
 
 
 @dataclass
+class HopStart:
+    """Yielded right after a hop's candidate set is fetched, before the
+    (often 60-100s+) judge_fn call that decides which of them are kept —
+    the only point in a hop where there's something concrete to report
+    other than a duration ("hop 3/5 — checking 14 sources…" instead of
+    silence until the whole hop finishes)."""
+    hop: int
+    max_depth: int
+    checking_labels: list[str]
+
+
+@dataclass
 class HopProgress:
     hop: int
     max_depth: int
     candidates: int
     relevant: int
     accumulated: int
+    # Short display titles of the sources this hop actually kept (not the
+    # full candidate set — that's often most of them judged irrelevant and
+    # not worth a practitioner reading live) — lets the UI show real
+    # activity ("kept: Thyroid Function Guide, DUTCH Test Guide") instead
+    # of just a count during a hop that can take 60-100s+.
+    kept_labels: list[str]
 
 
 @dataclass
@@ -195,8 +223,9 @@ class GraphTraversalRetriever:
 
     def retrieve_streaming(self, question: str, patient: PatientContext,
                            seed_result: SeedResult):
-        """Same traversal as retrieve(), yielding ("hop", HopProgress) after
-        every hop completes and finally ("done", TraversalResult) once.
+        """Same traversal as retrieve(), yielding ("hop_start", HopStart)
+        right before each hop's judge_fn call, ("hop", HopProgress) after
+        it completes, and finally ("done", TraversalResult) once.
 
         Found live: a broad question can legitimately run all 5 hops,
         each a full LLM round-trip — 80-100+ seconds is real, not a hang,
@@ -261,12 +290,17 @@ class GraphTraversalRetriever:
                 break
 
             depth += 1
+            yield "hop_start", HopStart(
+                hop=depth, max_depth=self.max_depth,
+                checking_labels=[_display_label(c) for c in candidates],
+            )
             judgments, hop_usage = self.judge_fn(
                 question, patient, list(accumulated.values()), candidates)
             total_usage["input_tokens"] += hop_usage.get("input_tokens", 0)
             total_usage["output_tokens"] += hop_usage.get("output_tokens", 0)
             next_frontier: list[str] = []
             relevant_count = 0
+            kept_labels: list[str] = []
             for cand, verdict in zip(candidates, judgments):
                 cid = cand["id"]
                 visited.add(cid)
@@ -279,9 +313,11 @@ class GraphTraversalRetriever:
                     accumulated[cid] = cand
                     next_frontier.append(cid)
                     relevant_count += 1
+                    kept_labels.append(_display_label(cand))
             yield "hop", HopProgress(
                 hop=depth, max_depth=self.max_depth, candidates=len(candidates),
                 relevant=relevant_count, accumulated=len(accumulated),
+                kept_labels=kept_labels,
             )
             frontier = next_frontier
             if not frontier:
