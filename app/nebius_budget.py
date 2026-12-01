@@ -36,10 +36,20 @@ from . import core_store
 # requests actually run in) on 2026-12-01. Qwen3-Embedding-8B is
 # input-only billing (no output-token charge for embeddings). Re-check
 # this page if Nebius revises these — no live pricing API to pull from.
+#
+# Keyed by exact model string, which app/config.py lets each role's env
+# var override independently (READER_MODEL, GRAPH_BUILDER_MODEL, ...) —
+# found live, 2026-12-01: production actually runs zai-org/GLM-5.3-Flash
+# and moonshotai/Kimi-K3 for most roles, not the Qwen defaults below,
+# via env overrides. Both are included so a reconfigured role doesn't
+# silently track as free spend. See record_cost()'s unknown-model warning
+# for what happens when a role points at a model not listed here at all.
 PRICING_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     "Qwen/Qwen3-30B-A3B-Instruct-2507": (0.10, 0.30),
     "Qwen/Qwen3-235B-A22B-Instruct-2507": (0.20, 0.60),
     "Qwen/Qwen3-Embedding-8B": (0.01, 0.0),
+    "zai-org/GLM-5.3-Flash": (0.15, 0.5),
+    "moonshotai/Kimi-K3": (3.00, 15.00),
 }
 
 ALERT_THRESHOLDS_PCT = (50, 75, 90)
@@ -130,6 +140,15 @@ def record_cost(model: str, input_tokens: int, output_tokens: int) -> float:
     repeats an already-fired threshold until set_balance() resets it."""
     cost = estimate_cost_usd(model, input_tokens, output_tokens)
     if cost <= 0:
+        # Every record_cost() caller is a real Nebius call (LLMClient is
+        # the only caller — AnthropicLLMClient never reaches this), so a
+        # nonzero token count that still prices at $0 means this model
+        # isn't in PRICING_PER_1M_TOKENS at all, not that it's genuinely
+        # free — tracked spend would silently undercount otherwise.
+        if model not in PRICING_PER_1M_TOKENS and (input_tokens or output_tokens):
+            logging.warning(
+                "Nebius budget: no pricing for model %r — this call's spend "
+                "is NOT being tracked. Add it to PRICING_PER_1M_TOKENS.", model)
         return 0.0
     _load()
     newly_crossed: list[int] = []
