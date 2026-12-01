@@ -20,6 +20,9 @@ export type LibraryChatEvent =
 	  }
 	| { event: 'agent_done'; agent: string; input_tokens: number; output_tokens: number; duration_s: number }
 	| { event: 'answer_delta'; text: string }
+	// Raw, unverified chain-of-thought — see consultStream.ts's identical
+	// event for the full rationale. Never checked, never persisted.
+	| { event: 'reasoning_delta'; text: string }
 	| {
 			event: 'result';
 			id: string;

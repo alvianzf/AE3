@@ -16,6 +16,7 @@
 		// keep the newest content in view.
 		void askLibrary.turns.length;
 		void askLibrary.streamingAnswer;
+		void askLibrary.streamingThinking;
 		if (askLibrary.expanded && scrollEl) {
 			const el = scrollEl;
 			requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
@@ -62,6 +63,17 @@
 								{#if s.progress}<span class="hint">{s.progress}</span>{/if}
 							</div>
 						{/each}
+						{#if askLibrary.streamingThinking && !askLibrary.streamingAnswer}
+							<!-- Raw chain-of-thought, unverified — see
+							     askLibrary.svelte.ts's reasoning_delta handling. -->
+							<div class="al-thinking">
+								<div class="thinking-label">
+									<span class="spin" aria-hidden="true"></span>
+									Thinking (unverified, not the final answer)
+								</div>
+								<div class="thinking-text">{askLibrary.streamingThinking}</div>
+							</div>
+						{/if}
 						{#if askLibrary.streamingAnswer}
 							<div class="al-turn-a">{@html renderAnswerHtml(askLibrary.streamingAnswer)}</div>
 						{/if}
@@ -158,4 +170,18 @@
 		border-top-color: var(--accent); animation: al-spin .7s linear infinite;
 	}
 	@keyframes al-spin { to { transform: rotate(360deg); } }
+
+	.al-thinking { border: 1px dashed var(--line-2); border-radius: var(--r); padding: var(--space-3); }
+	.thinking-label {
+		display: flex; align-items: center; gap: .4rem; font-size: var(--text-xs);
+		font-weight: 600; color: var(--warn); margin-bottom: var(--space-2);
+	}
+	.thinking-label .spin {
+		width: .7rem; height: .7rem; border-radius: 50%; border: 2px solid var(--warn);
+		border-top-color: transparent; animation: al-spin .7s linear infinite; flex: none;
+	}
+	.thinking-text {
+		font-size: var(--text-sm); font-style: italic; color: var(--muted);
+		white-space: pre-wrap; max-height: 8rem; overflow-y: auto;
+	}
 </style>

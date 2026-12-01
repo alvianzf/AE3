@@ -260,6 +260,14 @@ class LLMClient:
         answer_streaming() forward real text to the SSE consult stream as
         it's generated.
 
+        Also yields ("thinking", text) for a model's hidden chain-of-thought
+        (confirmed live, 2026-12-01: moonshotai/Kimi-K3's OpenAI-compatible
+        stream exposes this as a `reasoning_content` delta field, arriving
+        almost immediately, well before any real "delta" content) — this is
+        raw, unverified reasoning, never checked against evidence the way
+        the final answer text is; callers must never treat it as part of
+        the answer or persist it as such.
+
         `stream_options={"include_usage": True}` is an OpenAI-specific
         request field — unverified whether Nebius's OpenAI-compatible
         endpoint honors it; if not, usage silently stays {0, 0} for this
@@ -282,8 +290,14 @@ class LLMClient:
             if getattr(chunk, "usage", None):
                 usage = {"input_tokens": chunk.usage.prompt_tokens,
                          "output_tokens": chunk.usage.completion_tokens}
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                yield "delta", chunk.choices[0].delta.content
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            reasoning = getattr(delta, "reasoning_content", None)
+            if reasoning:
+                yield "thinking", reasoning
+            if delta.content:
+                yield "delta", delta.content
         self._record_usage(usage)
         yield "done", usage
 

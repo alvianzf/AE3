@@ -192,20 +192,28 @@ class AnthropicLLMClient:
     def chat_text_stream(self, system: str, prompt: str, max_tokens: int = 100_000,
                          extra_body: dict | None = None):
         """Same contract as llm_client.LLMClient.chat_text_stream — see
-        that docstring. Thinking is left at its model default for
-        Role.REASONER (this method's only real caller), same reasoning
-        chat_text already gives; the SDK's `text_stream` helper yields
-        only real text-block deltas, never a thinking block's own delta
-        text, so a thinking pass (if one runs) never leaks into the
-        answer the practitioner sees streaming in."""
+        that docstring, including its ("thinking", text) event for a
+        model's raw chain-of-thought. Thinking is left at its model
+        default for Role.REASONER (this method's only real caller), same
+        reasoning chat_text already gives. Iterates raw stream events
+        instead of the SDK's `text_stream` helper (which deliberately
+        drops thinking-block deltas) specifically to forward them as
+        ("thinking", text) — same caller contract as the Nebius side, so
+        app/reasoning/reasoner.py doesn't need to know which provider is
+        active."""
         kwargs = {} if self.role.value == "reasoner" else {"thinking": {"type": "disabled"}}
         with self._client.messages.stream(
             model=self.model, max_tokens=self._clamp(max_tokens),
             system=_cacheable_system(system), messages=[{"role": "user", "content": prompt}],
             **kwargs,
         ) as stream:
-            for text in stream.text_stream:
-                yield "delta", text
+            for event in stream:
+                if event.type != "content_block_delta":
+                    continue
+                if event.delta.type == "thinking_delta":
+                    yield "thinking", event.delta.thinking
+                elif event.delta.type == "text_delta":
+                    yield "delta", event.delta.text
             final = stream.get_final_message()
         usage = self._usage(final)
         self._record_usage(usage)

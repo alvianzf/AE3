@@ -29,6 +29,10 @@ let expanded = $state(false);
 let retrievalMode = $state<LibraryRetrievalMode>('general_lookup');
 let steps = $state<{ agent: string; status: 'running' | 'done' | 'error'; progress?: string }[]>([]);
 let streamingAnswer = $state('');
+// Raw, unverified chain-of-thought (reasoning_delta events) — see
+// consultStream.ts's identical pattern for the rationale. Shown only
+// until real answer text starts, never persisted into `turns`.
+let streamingThinking = $state('');
 let abortController: AbortController | null = null;
 
 async function loadHistory() {
@@ -64,6 +68,7 @@ async function ask(e?: Event) {
 	expanded = true; // submitting always opens the full view — never grow a compact card in place
 	steps = [];
 	streamingAnswer = '';
+	streamingThinking = '';
 	abortController = new AbortController();
 	let gotResult = false;
 	try {
@@ -75,15 +80,20 @@ async function ask(e?: Event) {
 				steps = steps.map((s) => (s.agent === ev.agent && s.status === 'running' ? { ...s, progress } : s));
 			} else if (ev.event === 'agent_done') {
 				steps = steps.map((s) => (s.agent === ev.agent && s.status === 'running' ? { ...s, status: 'done' } : s));
+			} else if (ev.event === 'reasoning_delta') {
+				streamingThinking += ev.text;
 			} else if (ev.event === 'answer_delta') {
+				streamingThinking = '';
 				streamingAnswer += ev.text;
 			} else if (ev.event === 'result') {
 				gotResult = true;
 				turns = [...turns, ev];
 				streamingAnswer = '';
+				streamingThinking = '';
 			} else if (ev.event === 'error') {
 				steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'error' } : s));
 				streamingAnswer = `_${ev.message}_`;
+				streamingThinking = '';
 			}
 		}
 		if (!gotResult && !streamingAnswer) {
@@ -94,6 +104,7 @@ async function ask(e?: Event) {
 	} finally {
 		asking = false;
 		steps = [];
+		streamingThinking = '';
 		abortController = null;
 	}
 }
@@ -109,6 +120,7 @@ export const askLibrary = {
 	set retrievalMode(v: LibraryRetrievalMode) { retrievalMode = v; },
 	get steps() { return steps; },
 	get streamingAnswer() { return streamingAnswer; },
+	get streamingThinking() { return streamingThinking; },
 	loadHistory,
 	open,
 	close,

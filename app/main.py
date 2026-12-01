@@ -3748,6 +3748,14 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                         question, patient, traversal, pattern_context=pattern_context):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
+                    elif kind == "thinking":
+                        # Raw, unverified chain-of-thought (see
+                        # chat_text_stream's docstring) — a distinct event
+                        # so the frontend can never mistake it for answer
+                        # text. Never fed to the Checker below, never
+                        # written to vault.add_turn: it exists only while
+                        # this SSE connection is open.
+                        yield _sse({"event": "reasoning_delta", "text": payload})
                     else:
                         reasoned = payload
                 _track(reasoned.usage)
@@ -4033,6 +4041,8 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                 for kind, payload in reasoner.library_answer_streaming(body.question, traversal):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
+                    elif kind == "thinking":
+                        yield _sse({"event": "reasoning_delta", "text": payload})
                     else:
                         reasoned = payload
                 _track(reasoned.usage)

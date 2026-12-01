@@ -384,6 +384,12 @@
 	// settle at the end is the honest tradeoff for a safety check that has
 	// to run on the complete answer, not something streamable itself.
 	let streamingAnswer = $state('');
+	// The Reasoner's raw chain-of-thought (reasoning_delta events), when the
+	// active model exposes one — unverified, never checked against evidence,
+	// never saved into `turns`. Shown only while it's arriving, to replace
+	// dead air during a model's thinking pass with something honest instead
+	// of a spinner; cleared the moment real answer text starts streaming.
+	let streamingThinking = $state('');
 	// Aborts the in-flight fetch if the practitioner navigates away mid-consult
 	// — see the note in consultStream.ts on what this does and doesn't stop
 	// server-side (specs/v4/04-known-issues.md#m4).
@@ -512,6 +518,7 @@
 		asking = true;
 		steps = [];
 		streamingAnswer = '';
+		streamingThinking = '';
 		abortController = new AbortController();
 		let gotResult = false;
 		let gotError = false;
@@ -564,18 +571,26 @@
 							? { ...s, status: 'done', input_tokens: ev.input_tokens, output_tokens: ev.output_tokens, duration_s: ev.duration_s }
 							: s
 					);
+				} else if (ev.event === 'reasoning_delta') {
+					streamingThinking += ev.text;
 				} else if (ev.event === 'answer_delta') {
+					// Real answer text has started — whatever thinking was
+					// showing is done, so drop it rather than let it keep
+					// growing stale underneath the real answer.
+					streamingThinking = '';
 					streamingAnswer += ev.text;
 				} else if (ev.event === 'result') {
 					gotResult = true;
 					sessionId = ev.session_id;
 					streamingAnswer = '';
+					streamingThinking = '';
 					turns = [...turns, { question: askedQuestion, asked_at: askedAt, answered_at: new Date().toISOString(), ...ev }];
 					loadSessions(clientId);
 					void autoRedraftBothDocuments();
 				} else if (ev.event === 'error') {
 					gotError = true;
 					streamingAnswer = '';
+					streamingThinking = '';
 					failRunningSteps();
 					toast(ev.message, 'alert');
 				}
@@ -605,6 +620,7 @@
 			asking = false;
 			pendingQuestion = '';
 			streamingAnswer = '';
+			streamingThinking = '';
 			abortController = null;
 		}
 	}
@@ -934,6 +950,20 @@
 										<span class="hint">{s.progress ?? 'running…'}</span>
 									{/if}
 								</div>
+							</div>
+						{/if}
+						{#if streamingThinking && !streamingAnswer}
+							<!-- Raw chain-of-thought, shown only up to the moment real
+							     answer text starts (see the answer_delta handler) —
+							     unverified, never checked against evidence, never
+							     part of the saved turn. Labeled plainly so it can
+							     never be mistaken for the answer. -->
+							<div class="bubble bubble-a thinking">
+								<div class="thinking-label">
+									<span class="spin" aria-hidden="true"></span>
+									Thinking (unverified, not the final answer)
+								</div>
+								<div class="thinking-text">{streamingThinking}</div>
 							</div>
 						{/if}
 						{#if streamingAnswer}
@@ -1338,6 +1368,23 @@
 	.step.error .dot { background: var(--danger); animation: none; }
 	.step.error .hint { color: var(--danger); }
 	@keyframes spin { to { transform: rotate(360deg); } }
+
+	/* Raw chain-of-thought — deliberately distinct from .bubble-a.streaming
+	   (dashed border, muted/italic text, warn-tinted label) so it can never
+	   be mistaken for the answer it precedes. */
+	.bubble-a.thinking { border-style: dashed; border-color: var(--line-2); }
+	.thinking-label {
+		display: flex; align-items: center; gap: .4rem; font-size: var(--text-xs);
+		font-weight: 600; color: var(--warn); margin-bottom: var(--space-2);
+	}
+	.thinking-label .spin {
+		width: .7rem; height: .7rem; border-radius: 50%; border: 2px solid var(--warn);
+		border-top-color: transparent; animation: spin .7s linear infinite; flex: none;
+	}
+	.thinking-text {
+		font-size: var(--text-sm); font-style: italic; color: var(--muted);
+		white-space: pre-wrap; max-height: 10rem; overflow-y: auto;
+	}
 
 	/* ── Composer, pinned to the bottom of the chat column ──────────── */
 	.composer { flex: none; border-top: 1px solid var(--line); padding: var(--space-3) var(--space-4) var(--space-4); display: grid; gap: .4rem; }

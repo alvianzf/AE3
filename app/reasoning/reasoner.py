@@ -200,17 +200,28 @@ def answer(question: str, patient: PatientContext, traversal: TraversalResult,
     # config.py), but stays correct and automatically engages real
     # reasoning the day that model is pointed at a thinking-capable one,
     # instead of this call site hardcoding it off either way.
+    #
+    # max_tokens capped at 20,000 (was 100,000, found live 2026-12-01): on
+    # moonshotai/Kimi-K3 (production's actual REASONER_MODEL), that was an
+    # unbounded thinking budget, not just an output ceiling — a worst-case
+    # consult prompt could let the model "think" for minutes before ever
+    # emitting answer text. 20,000 is still far above any real answer's
+    # length (chat_json's own established ceiling for this reason).
     text, usage = get_client(Role.REASONER).chat_text(
-        REASONER_SYSTEM, prompt, max_tokens=100_000)
+        REASONER_SYSTEM, prompt, max_tokens=20_000)
     return ReasonedAnswer(text=text, usage=usage, citations=traversal.accumulated)
 
 
 def answer_streaming(question: str, patient: PatientContext, traversal: TraversalResult,
                      unsupported: list[str] | None = None, pattern_context: str | None = None):
     """Same prompt as answer() above, but streams the Reasoner's text as
-    it's generated — yields ("delta", text_chunk) for each chunk, then
-    exactly one ("done", ReasonedAnswer) at the end, same (kind, payload)
-    shape app/retrieval/traversal.py's retrieve_streaming() already uses.
+    it's generated — yields ("delta", text_chunk) for each answer chunk,
+    ("thinking", text_chunk) for the model's raw chain-of-thought if the
+    provider/model exposes one (see chat_text_stream's own docstring —
+    this is unverified reasoning, never checked, and must never be
+    rendered or persisted as part of the answer), then exactly one
+    ("done", ReasonedAnswer) at the end, same (kind, payload) shape
+    app/retrieval/traversal.py's retrieve_streaming() already uses.
     Lets app/main.py's consult route forward real answer text to the
     practitioner as it's written instead of only after the full ~20-40s
     call completes — the answer is still re-checked by
@@ -222,12 +233,16 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     usage = {"input_tokens": 0, "output_tokens": 0}
     # Same "let the Reasoner actually think" reasoning as answer() above —
     # no extra_body, so AnthropicLLMClient's role-based default (adaptive
-    # thinking for Role.REASONER) applies here too.
+    # thinking for Role.REASONER) applies here too. See the capped
+    # max_tokens comment in answer() above for why this is 20,000, not
+    # the old 100,000.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-        REASONER_SYSTEM, prompt, max_tokens=100_000):
+        REASONER_SYSTEM, prompt, max_tokens=20_000):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
+        elif kind == "thinking":
+            yield "thinking", payload
         else:
             usage = payload
     yield "done", ReasonedAnswer(text="".join(parts), usage=usage, citations=traversal.accumulated)
@@ -314,12 +329,15 @@ def library_answer_streaming(question: str, traversal: TraversalResult,
     prompt = _build_library_prompt(question, traversal, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
-    # Same "let the Reasoner actually think" reasoning as answer() above.
+    # Same "let the Reasoner actually think" reasoning as answer() above,
+    # including the capped max_tokens and the ("thinking", ...) passthrough.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=100_000):
+            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=20_000):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
+        elif kind == "thinking":
+            yield "thinking", payload
         else:
             usage = payload
     yield "done", ReasonedAnswer(text="".join(parts), usage=usage, citations=traversal.accumulated)

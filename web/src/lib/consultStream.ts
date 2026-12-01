@@ -17,6 +17,10 @@ export type ConsultEvent =
 	  }
 	| { event: 'agent_done'; agent: string; input_tokens: number; output_tokens: number; duration_s: number }
 	| { event: 'answer_delta'; text: string }
+	// Raw, unverified chain-of-thought from the Reasoner, when the active
+	// model exposes one — never checked against evidence, never part of
+	// the answer. Render it distinctly and never persist it.
+	| { event: 'reasoning_delta'; text: string }
 	| {
 			event: 'result';
 			session_id: string;
