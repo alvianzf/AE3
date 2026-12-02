@@ -3373,13 +3373,12 @@ class MeConsult(BaseModel):
     # run_check=false explicitly to skip it.
     run_check: bool = True
     session_id: str | None = None
-    # "deep_research" (default, unchanged) = seed search + LLM-judged
-    # graph traversal (app/retrieval/traversal.py). "general_lookup" =
-    # a single pgvector similarity query, no traversal, no Neo4j round-
-    # trip (app/retrieval/general_lookup.py) — trades breadth for speed,
-    # a practitioner opts in per question, alongside deep_research, not
-    # replacing it.
-    retrieval_mode: str = "deep_research"
+    # "general_lookup" (default) = fast hybrid pgvector + RRF + MiniLM
+    # pre-filter lookup, no multi-hop traversal (app/retrieval/general_lookup.py).
+    # "deep_research" = seed search + LLM-judged graph traversal
+    # (app/retrieval/traversal.py) — trades speed for breadth when a
+    # practitioner opts in per question.
+    retrieval_mode: str = "general_lookup"
     # A hard library scope (store.in_scope()) — when set, a source
     # outside the chosen folder or tag is invisible to every retrieval
     # path, the same absolute guarantee min_grade already has. Empty

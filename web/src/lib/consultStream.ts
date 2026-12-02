@@ -51,7 +51,7 @@ export async function* streamConsult(
 	question: string,
 	sessionId?: string,
 	signal?: AbortSignal,
-	retrievalMode: RetrievalMode = 'deep_research',
+	retrievalMode: RetrievalMode = 'general_lookup',
 	folder = '',
 	topic = ''
 ): AsyncGenerator<ConsultEvent> {

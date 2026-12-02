@@ -296,11 +296,11 @@
 	});
 
 	let question = $state('');
-	// Deep research (default): seed search + LLM-judged graph traversal —
-	// thorough, slower. General lookup: one pgvector similarity query, no
-	// traversal, no Neo4j round-trip — fast, less thorough. Alongside each
-	// other, not a replacement (app/retrieval/general_lookup.py).
-	let retrievalMode = $state<string>('deep_research');
+	// General lookup (default): fast hybrid pgvector + RRF + MiniLM pre-filter
+	// lookup, no multi-hop graph traversal. Deep research: seed search +
+	// LLM-judged graph traversal — thorough, slower. Alongside each other,
+	// not a replacement (app/retrieval/general_lookup.py).
+	let retrievalMode = $state<string>('general_lookup');
 	// A hard library scope (app/graph/store.py's in_scope()) — when set,
 	// a source outside the chosen folder/tag is invisible to every
 	// retrieval path, so "" (no scope) must stay the default: the whole
@@ -983,13 +983,13 @@
 			<div class="composer-row">
 				<div class="mode-toggle" role="group" aria-label="Search mode">
 					<button
-						type="button" class:on={retrievalMode === 'deep_research'} disabled={asking}
-						onclick={() => (retrievalMode = 'deep_research')} title="Thorough graph traversal — slower"
-					><Icon name="book" size={14} /> Deep research</button>
-					<button
 						type="button" class:on={retrievalMode === 'general_lookup'} disabled={asking}
 						onclick={() => (retrievalMode = 'general_lookup')} title="One fast similarity lookup — less thorough"
 					><Icon name="bolt" size={14} /> General lookup</button>
+					<button
+						type="button" class:on={retrievalMode === 'deep_research'} disabled={asking}
+						onclick={() => (retrievalMode = 'deep_research')} title="Thorough graph traversal — slower"
+					><Icon name="book" size={14} /> Deep research</button>
 					{#if data.profile?.turbo_mode_enabled}
 						<!-- Unlocked by the Profile page's "Turbo mode (risky)"
 						     toggle — this button only appears once a practitioner
