@@ -490,7 +490,10 @@ def _strip_unsupported(text: str, unsupported: list[str]) -> str:
         text = text.replace(sentence, "")
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n[ \t]*\n[ \t]*\n+", "\n\n", text)
-    lines = [ln for ln in text.split("\n") if ln.strip() not in ("", "-", "*")]
+    lines = [
+        ln for ln in text.split("\n")
+        if ln.strip() and not re.match(r"^(?:[-*•]|\d+[.)])$", ln.strip())
+    ]
     return "\n".join(lines).strip()
 
 
@@ -4474,7 +4477,18 @@ def me_draft_document(client_id: str, session_id: str, kind: str, body: Document
             reasoned = reasoner.ReasonedAnswer(
                 text=text, usage=usage,
                 citations=[{"text": s.get("snippet") or s.get("title", "")} for s in sources])
-            verdict = llm_checker.check(kind, reasoned, patient_context_text)
+            # Grounding for a drafted note/report includes the session's own
+            # consult turns and prior history (which generate_session_document
+            # drafted from), split with "--- from " so llm_checker gives each
+            # turn its own [E#] passage without shifting [1]/[2] source indices.
+            checker_ctx_parts = [p for p in (patient_context_text, patient_history_text) if p]
+            for idx_t, t in enumerate(turns, 1):
+                if t.get("answer"):
+                    checker_ctx_parts.append(
+                        f"--- from Consultation Turn {idx_t} ---\n"
+                        f"Q: {t.get('question', '')}\nA: {t.get('answer', '')}"
+                    )
+            verdict = llm_checker.check(kind, reasoned, "\n\n".join(checker_ctx_parts))
             yield _sse({"event": "agent_done", "agent": "checker",
                        "duration_s": round(time.monotonic() - t0, 2), **verdict["usage"]})
             if verdict["unsupported"]:
