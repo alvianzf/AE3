@@ -700,6 +700,9 @@ CLIENT_REPORT_SYSTEM = (
     "this consultation — never pad with a generic section nobody raised.\n"
     "- Every heading must have content under it — if there is no data for a "
     "section, omit that heading completely.\n"
+    "- Preserve inline source citations as [1], [2] wherever a point draws "
+    "from the numbered Sources list below, so clickable source references stay "
+    "intact in the final report.\n"
     "- If an existing draft is given, revise or extend it rather than starting "
     "over, unless told otherwise.\n"
     "- If the practitioner gives a specific instruction, follow it exactly even "
@@ -959,9 +962,13 @@ def generate_session_document_streaming(
         patient_context_text, patient_history_text)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
-    for kind_, payload in get_client(Role.REASONER).chat_text_stream(
-            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192,
-            extra_body={**NO_THINKING, "reasoning_effort": "minimal"}):
+    client = get_client(Role.REASONER)
+    stream_kwargs: dict = {"extra_body": {**NO_THINKING, "reasoning_effort": "minimal"}}
+    if isinstance(client, LLMClient) and client.model != "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+        stream_kwargs["model_override"] = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        stream_kwargs["fallback_model"] = client.model
+    for kind_, payload in client.chat_text_stream(
+            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192, **stream_kwargs):
         if kind_ == "delta":
             parts.append(payload)
             yield "delta", payload

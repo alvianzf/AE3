@@ -37,6 +37,7 @@
 		// making (found live: an auto-redraft landing mid-keystroke would
 		// otherwise silently discard unsaved text).
 		dirty = $bindable(false),
+		autoDrafting = false,
 		logoUrl,
 		practitionerName,
 		practitionerLocation,
@@ -49,6 +50,7 @@
 		turns: any[];
 		focusMode?: boolean;
 		dirty?: boolean;
+		autoDrafting?: boolean;
 		logoUrl: string | null;
 		practitionerName: string;
 		practitionerLocation: string;
@@ -287,6 +289,7 @@
 	// mid-edit document), needs an explicit way to ask for one instead of
 	// waiting on the next question.
 	let regenerating = $state(false);
+	const isDrafting = $derived(regenerating || autoDrafting);
 	// Tracks how many chat turns were incorporated when each document kind was
 	// loaded or last regenerated so the button can surface "Update from chat"
 	// on demand instead of firing 2 background LLM redrafts on every turn.
@@ -392,7 +395,8 @@
 		{/each}
 	</div>
 	<div class="doc-status">
-		{#if savingState === 'saving'}<span class="save-hint"><Spinner size={12} /> Saving…</span>
+		{#if isDrafting}<span class="save-hint"><Spinner size={12} /> Drafting…</span>
+		{:else if savingState === 'saving'}<span class="save-hint"><Spinner size={12} /> Saving…</span>
 		{:else if savingState === 'saved'}<span class="save-hint">Saved</span>
 		{:else if savingState === 'error'}<span class="save-hint error">Save failed</span>{/if}
 		<span class="pill {documents[kind]?.status === 'final' ? 'final' : 'draft'}">
@@ -402,12 +406,12 @@
 			<button
 				type="button"
 				class="btn-sm"
-				class:needs-sync={hasNewTurns && !regenerating}
+				class:needs-sync={hasNewTurns && !isDrafting}
 				onclick={regenerateDraft}
-				disabled={regenerating}
+				disabled={isDrafting}
 				title="Regenerate this draft from the consult so far, replacing the current content"
 			>
-				{regenerating ? 'Regenerating…' : hasNewTurns ? 'Update from chat' : 'Regenerate'}
+				{isDrafting ? 'Drafting…' : hasNewTurns ? 'Update from chat' : 'Regenerate'}
 			</button>
 		{/if}
 		{#if kind === 'client_report'}
@@ -425,6 +429,12 @@
 		</button>
 	</div>
 </div>
+
+{#if isDrafting}
+	<div class="draft-progress" role="progressbar" aria-label="Updating draft">
+		<div class="draft-progress-bar"></div>
+	</div>
+{/if}
 
 <div class="doc-toolbar">
 	<button type="button" class="tbtn" title="Bold" onclick={() => storeGet(editor).chain().focus().toggleBold().run()}><b>B</b></button>
@@ -518,6 +528,9 @@
 	.btn-sm { border: 1px solid var(--line-2); background: var(--panel); border-radius: var(--r); padding: .3rem .6rem; font-size: var(--text-xs); font-weight: 650; cursor: pointer; }
 	.btn-sm:hover { background: var(--panel-2); }
 	.btn-sm.needs-sync { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+	.draft-progress { height: 3px; width: 100%; background: var(--panel-2); overflow: hidden; flex: none; }
+	.draft-progress-bar { height: 100%; width: 35%; background: var(--accent); animation: draft-slide 1.1s ease-in-out infinite; }
+	@keyframes draft-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
 	.focus-toggle { margin-right: var(--space-3); flex: none; }
 
 	.doc-toolbar { display: flex; align-items: center; gap: 2px; padding: .4rem var(--space-4); border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }

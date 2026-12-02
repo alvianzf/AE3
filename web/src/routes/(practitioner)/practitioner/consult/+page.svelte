@@ -1053,6 +1053,7 @@
 		{#if sessionId}
 			<DocumentPane
 				{clientId} {sessionId} bind:kind={docKind} {documents} {turns}
+				autoDrafting={autoRedrafting[docKind]}
 				bind:focusMode bind:dirty={docDirty}
 				logoUrl={data.profile?.logo_path ?? null}
 				practitionerName={data.profile?.name ?? ''}
