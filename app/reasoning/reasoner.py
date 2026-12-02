@@ -793,36 +793,14 @@ def _flatten_and_remap(turns: list[dict]) -> tuple[list[dict], list[str]]:
     return flat, remapped_answers
 
 
-def generate_session_document(
-    kind: str, turns: list[dict], prior_document: str | None = None,
-    instruction: str | None = None, pattern_context: str | None = None,
-    patient_context_text: str | None = None, patient_history_text: str | None = None,
-) -> tuple[str, dict, list[dict]]:
-    """Drafts a clinician_note or client_report. No deterministic fallback,
-    unlike generate_consult_intake_summary above — there's no sane non-LLM
-    substitute for freeform drafting, so (like summarize_session) this lets
-    openai.APIError propagate to the caller's route rather than swallowing
-    it.
-
-    `patient_context_text` (patient.as_query_text()) and
-    `patient_history_text` (format_deterministic_consult_summary's output
-    over vault.get_patient_history_up_to — every lab/condition/prior-
-    session on file, uncapped, chronological) were found live, 2026-11-25,
-    to be completely missing from this function: a practitioner asking the
-    drafter to "go through all blood panels and generate a comparative
-    table" got back "no clinical interpretation is possible" because
-    `turns` alone (this session's own chat Q&A, often empty — drafting is
-    frequently the first thing a practitioner does in a session) was the
-    *only* clinical content this function ever saw. Both are optional
-    (every existing caller/test keeps working unchanged) but the route
-    should always supply them now — see app/main.py's me_draft_document.
-
-    Returns (markdown_text, usage, sources) — `sources` is the flattened,
-    renumbered list the [1]/[2] markers in `markdown_text` refer to, in
-    the same shape as a chat turn's own `sources` (label/title/locator/
-    document_id/snippet), so the caller can build the same citation-title
-    map web/src/lib/markdown.ts's renderAnswerHtml() already uses for chat.
-    """
+def _build_document_prompt(
+    turns: list[dict], prior_document: str | None, instruction: str | None,
+    pattern_context: str | None, patient_context_text: str | None,
+    patient_history_text: str | None,
+) -> tuple[str, list[dict]]:
+    """Shared prompt-building for generate_session_document() and its
+    streaming twin below — pure string assembly, no LLM call, factored out
+    so both can build the identical prompt without duplicating it."""
     sources, remapped_answers = _flatten_and_remap(turns)
     source_block = "\n\n".join(
         f"[{i + 1}] {s.get('title', 'unknown')} — {s.get('snippet', '')}"
@@ -861,6 +839,46 @@ def generate_session_document(
         f"Numbered sources behind that consultation:\n{source_block}"
         f"{prior_block}{instruction_block}{pattern_block}{patient_block}{history_block}"
     )
+    return prompt, sources
+
+
+def generate_session_document(
+    kind: str, turns: list[dict], prior_document: str | None = None,
+    instruction: str | None = None, pattern_context: str | None = None,
+    patient_context_text: str | None = None, patient_history_text: str | None = None,
+) -> tuple[str, dict, list[dict]]:
+    """Drafts a clinician_note or client_report. No deterministic fallback,
+    unlike generate_consult_intake_summary above — there's no sane non-LLM
+    substitute for freeform drafting, so (like summarize_session) this lets
+    openai.APIError propagate to the caller's route rather than swallowing
+    it.
+
+    `patient_context_text` (patient.as_query_text()) and
+    `patient_history_text` (format_deterministic_consult_summary's output
+    over vault.get_patient_history_up_to — every lab/condition/prior-
+    session on file, uncapped, chronological) were found live, 2026-11-25,
+    to be completely missing from this function: a practitioner asking the
+    drafter to "go through all blood panels and generate a comparative
+    table" got back "no clinical interpretation is possible" because
+    `turns` alone (this session's own chat Q&A, often empty — drafting is
+    frequently the first thing a practitioner does in a session) was the
+    *only* clinical content this function ever saw. Both are optional
+    (every existing caller/test keeps working unchanged) but the route
+    should always supply them now — see app/main.py's me_draft_document.
+
+    Returns (markdown_text, usage, sources) — `sources` is the flattened,
+    renumbered list the [1]/[2] markers in `markdown_text` refer to, in
+    the same shape as a chat turn's own `sources` (label/title/locator/
+    document_id/snippet), so the caller can build the same citation-title
+    map web/src/lib/markdown.ts's renderAnswerHtml() already uses for chat.
+
+    Not used by app/main.py's me_draft_document route any more (see
+    generate_session_document_streaming below) — kept for
+    _auto_draft_session_documents, which drafts in a BackgroundTask with
+    no SSE connection to stream over in the first place."""
+    prompt, sources = _build_document_prompt(
+        turns, prior_document, instruction, pattern_context,
+        patient_context_text, patient_history_text)
     # Same "let the Reasoner actually think" reasoning as answer() above —
     # drafting a clinical note/client report from a whole consultation's
     # worth of sources and history is exactly the kind of synthesis that
@@ -868,3 +886,40 @@ def generate_session_document(
     text, usage = get_client(Role.REASONER).chat_text(
         _DOCUMENT_SYSTEM[kind], prompt, max_tokens=20_000)
     return text, usage, sources
+
+
+def generate_session_document_streaming(
+    kind: str, turns: list[dict], prior_document: str | None = None,
+    instruction: str | None = None, pattern_context: str | None = None,
+    patient_context_text: str | None = None, patient_history_text: str | None = None,
+):
+    """Same prompt and model call as generate_session_document() above, but
+    streamed — yields ("delta", text_chunk)/("thinking", text_chunk) as
+    they arrive, then one ("done", (markdown_text, usage, sources)).
+
+    Found live, 2026-12-02: a drafting request routinely took 60-170s+ on
+    this model's shared Nebius endpoint (the same tail latency documented
+    on chat_json's retrieval-phase calls, this time on the much larger
+    generation call), and generate_session_document()'s plain chat_text()
+    sends not one byte over the SSE connection for that whole span —
+    exactly the "upstream goes quiet for 100+ seconds" failure that
+    answer_streaming()'s docstring already describes for Consult, except
+    document drafting had never been switched over to the streaming
+    equivalent. The practitioner saw the "Regenerate"/"Ask AI" button just
+    sit there, because the connection was being silently killed by the
+    proxy layer before any error ever reached app/main.py's except block."""
+    prompt, sources = _build_document_prompt(
+        turns, prior_document, instruction, pattern_context,
+        patient_context_text, patient_history_text)
+    parts: list[str] = []
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    for kind_, payload in get_client(Role.REASONER).chat_text_stream(
+            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=20_000):
+        if kind_ == "delta":
+            parts.append(payload)
+            yield "delta", payload
+        elif kind_ == "thinking":
+            yield "thinking", payload
+        else:
+            usage = payload
+    yield "done", ("".join(parts), usage, sources)

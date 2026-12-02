@@ -4429,9 +4429,24 @@ def me_draft_document(client_id: str, session_id: str, kind: str, body: Document
         try:
             yield _sse({"event": "agent_start", "agent": "reasoner"})
             t0 = time.monotonic()
-            text, usage, sources = reasoner.generate_session_document(
-                kind, turns, prior_content, body.instruction, pattern_context,
-                patient_context_text, patient_history_text)
+            # Streamed, not a single blocking call — found live, 2026-12-02:
+            # a draft routinely took 60-170s+ on this model's shared Nebius
+            # endpoint, and the old chat_text() call sent nothing over this
+            # SSE connection for that whole span, so the proxy layer killed
+            # it before any error ever reached the except block below. Same
+            # fix as reasoner.answer_streaming() already applies to Consult.
+            text = None
+            usage = {"input_tokens": 0, "output_tokens": 0}
+            sources: list[dict] = []
+            for kind_event, payload in reasoner.generate_session_document_streaming(
+                    kind, turns, prior_content, body.instruction, pattern_context,
+                    patient_context_text, patient_history_text):
+                if kind_event == "delta":
+                    yield _sse({"event": "answer_delta", "text": payload})
+                elif kind_event == "thinking":
+                    yield _sse({"event": "reasoning_delta", "text": payload})
+                else:
+                    text, usage, sources = payload
             yield _sse({"event": "agent_done", "agent": "reasoner",
                        "duration_s": round(time.monotonic() - t0, 2), **usage})
 

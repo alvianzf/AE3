@@ -151,14 +151,16 @@ class SessionDocumentsApiTests(unittest.TestCase):
         init = self.test_client.post(f"/api/me/clients/{self.client_id}/sessions/init")
         session_id = init.json()["id"]
 
-        with patch("app.reasoning.reasoner.generate_session_document") as mocked, \
+        with patch("app.reasoning.reasoner.generate_session_document_streaming") as mocked, \
                 patch("app.reasoning.llm_checker.check") as mocked_check:
-            mocked.return_value = (
-                "## Subjective\nPatient reports fatigue. [1]",
-                {"input_tokens": 10, "output_tokens": 5},
-                [{"document_id": "doc-1", "title": "Lab Report", "snippet": "fatigue noted",
-                  "locator": "p.1", "kind": "chunk"}],
-            )
+            mocked.return_value = iter([
+                ("done", (
+                    "## Subjective\nPatient reports fatigue. [1]",
+                    {"input_tokens": 10, "output_tokens": 5},
+                    [{"document_id": "doc-1", "title": "Lab Report", "snippet": "fatigue noted",
+                      "locator": "p.1", "kind": "chunk"}],
+                )),
+            ])
             mocked_check.return_value = {
                 "verdict": "pass", "unsupported": [], "note": "Everything checked out.",
                 "usage": {"input_tokens": 3, "output_tokens": 2},
@@ -187,12 +189,14 @@ class SessionDocumentsApiTests(unittest.TestCase):
         init = self.test_client.post(f"/api/me/clients/{self.client_id}/sessions/init")
         session_id = init.json()["id"]
 
-        with patch("app.reasoning.reasoner.generate_session_document") as mocked, \
+        with patch("app.reasoning.reasoner.generate_session_document_streaming") as mocked, \
                 patch("app.reasoning.llm_checker.check") as mocked_check:
-            mocked.return_value = (
-                "## Plan\nStart progesterone 100mg daily. Patient has three cats.",
-                {"input_tokens": 10, "output_tokens": 5}, [],
-            )
+            mocked.return_value = iter([
+                ("done", (
+                    "## Plan\nStart progesterone 100mg daily. Patient has three cats.",
+                    {"input_tokens": 10, "output_tokens": 5}, [],
+                )),
+            ])
             mocked_check.return_value = {
                 "verdict": "weak", "unsupported": ["Patient has three cats."],
                 "note": "1 sentence not supported.", "usage": {"input_tokens": 3, "output_tokens": 2},

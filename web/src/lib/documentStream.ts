@@ -6,6 +6,8 @@ import { PUBLIC_API_BASE } from '$env/static/public';
 export type DocumentDraftEvent =
 	| { event: 'agent_start'; agent: string }
 	| { event: 'agent_done'; agent: string; input_tokens: number; output_tokens: number; duration_s: number }
+	| { event: 'answer_delta'; text: string }
+	| { event: 'reasoning_delta'; text: string }
 	| {
 			event: 'result';
 			text: string;
