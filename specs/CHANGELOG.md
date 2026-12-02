@@ -1,5 +1,33 @@
 # Specs changelog
 
+## 2026-12-02 — Stream document drafting, fixing the silent proxy-timeout hang
+
+Reported live: Practitioner Note / Client Report drafting "doesn't
+draft, button does nothing/timed out." Reproduced directly against
+production: a single draft call to `Role.REASONER`
+(moonshotai/Kimi-K3 on Nebius's shared endpoint) took 60-170s+ across
+two separate real runs. Unlike the Consult chat answer, which already
+switched to `chat_text_stream` specifically to avoid this failure
+mode, `generate_session_document()` still called the plain blocking
+`chat_text()` — so the SSE connection sent zero bytes for the entire
+span. A connection quiet that long gets killed by the proxy layer
+(nginx/Cloudflare) before the backend ever gets a chance to respond
+with a clean error, which is exactly what "button does nothing"
+looks like from the practitioner's side.
+
+Fix: new `reasoner.generate_session_document_streaming()` (same
+prompt, same model call, via `chat_text_stream`), wired into
+`app/main.py`'s draft route to forward `answer_delta`/
+`reasoning_delta` SSE events the same way the consult route already
+does. Verified live afterward: a real draft call streamed 934 delta
+chunks over 93.9s total with no silent gap after the first token —
+confirming the connection now stays alive throughout instead of going
+quiet. The shared prompt-building was extracted into
+`_build_document_prompt()` so `_auto_draft_session_documents`'
+background path (no SSE connection to stream over, so it keeps using
+the original non-streaming `generate_session_document()`) and the
+new streaming route build the identical prompt from one place.
+
 ## 2026-12-02 — Scope max_retries=0 to chat_json's own call, not the whole client
 
 Found live: a Consult request failed outright with "The AI service is
