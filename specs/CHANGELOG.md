@@ -29,6 +29,15 @@
   Restored `autoRedraftBothDocuments()` sequentially (`clinician_note` then
   `client_report`) after each answered consult turn and added a spinner +
   progress bar (`isDrafting`) in `DocumentPane`.
+- **Report & consult quality + sources fallback** (`app/reasoning/reasoner.py`,
+  `app/reasoning/llm_checker.py`, `app/main.py`):
+  Upgraded `REASONER_SYSTEM` and `CLIENT_REPORT_SYSTEM` to connect lab
+  findings to physiological mechanisms (distinguishing primary deficits from
+  compensatory adaptations) and concrete individualized actions, raised
+  `_MAX_PATIENT_CONTEXT_CHARS` (`30_000` → `60_000`) so draft verification
+  never truncates consult turns, and surfaced top 5 retrieved sources in
+  `me_consult` when `traversal.accumulated` is non-empty even if a lab-heavy
+  answer omits inline `[1]` brackets.
 - Updated `specs/architecture.md`, `specs/retrieval-and-consult.md`, and
   `specs/client-record.md`.
 

@@ -3873,7 +3873,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                     "locator": _locator(node),
                 }
                 for i, node in enumerate(traversal.accumulated)
-                if (i + 1) in cited_k
+                if ((i + 1) in cited_k if cited_k else i < 5)
             ],
             # Every document the pipeline actually retrieved and judged
             # relevant enough to keep — not just the ones the final answer
