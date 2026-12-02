@@ -25,20 +25,16 @@ _ZERO_USAGE = {"input_tokens": 0, "output_tokens": 0}
 RERANK_SCHEMA = {
     "type": "object",
     "properties": {
-        "judgments": {
+        "relevant_indices": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "The chunk's id, verbatim."},
-                    "relevant": {"type": "boolean"},
-                },
-                "required": ["id", "relevant"],
-                "additionalProperties": False,
-            },
+            "items": {"type": "integer"},
+            "description": (
+                "0-based [N] integer indices of the candidate passages that "
+                "genuinely help answer the question for this patient. Empty list if none do."
+            ),
         },
     },
-    "required": ["judgments"],
+    "required": ["relevant_indices"],
     "additionalProperties": False,
 }
 
@@ -52,8 +48,8 @@ RERANK_SYSTEM = (
     "this patient — including a passage that matters *because of* this "
     "patient's specific conditions/medications/labs, even if the question "
     "never named them.\n\n"
-    "Judge every passage independently and return one judgment per id, using "
-    "the exact ids you were given."
+    "Passages are numbered [0], [1], ... Return `relevant_indices` containing "
+    "ONLY the integer indices of the relevant passages (empty list if none)."
 )
 
 
@@ -61,30 +57,12 @@ def rerank(question: str, patient: PatientContext, candidates: list[dict]
           ) -> tuple[list[dict], dict]:
     """One batched Role.ANSWER_ENGINE chat_json call judging every
     candidate chunk's actual relevance to the question at once —
-    general_lookup's version of traversal.py's llm_judge_relevance(),
-    same pattern, same role, same reasoning for passing NO_THINKING
-    (chat_json's forced tool_choice can't combine with thinking on
-    Anthropic anyway; see reasoner.py's _NO_THINKING comment for the
-    full story on Nebius).
-
-    Found live, 2026-11-30: `score` (cosine similarity) and fulltext
-    rank both measure surface similarity, not whether a passage
-    actually answers the question for this patient — a passage can
-    share vocabulary with the question while being about something
-    else. This judges that directly instead of trusting similarity
-    alone.
-
-    A candidate the model drops from its response, or the whole call
-    failing, is treated as "not relevant" per-candidate (same
-    conservative default traversal.py's version uses) — but the caller
-    (lookup(), below) falls back to the unfiltered pool if that
-    verdict would empty the result entirely, since this is a single
-    shot with no recovery hop, unlike traversal.py's iterative pruning.
-    """
+    using compact 0-based integer indices instead of echoing UUIDs
+    (same fix as traversal.py's llm_judge_relevance())."""
     if not candidates:
         return [], dict(_ZERO_USAGE)
     candidates_text = "\n".join(
-        f"{c['id']}: [from {c['document_title']}] {c['text'][:400]}" for c in candidates
+        f"[{i}] [from {c['document_title']}] {c['text'][:400]}" for i, c in enumerate(candidates)
     )
     prompt = (
         f"Client context:\n{patient.as_query_text()}\n\n"
@@ -93,20 +71,15 @@ def rerank(question: str, patient: PatientContext, candidates: list[dict]
     )
     try:
         result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-            RERANK_SYSTEM, prompt, RERANK_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+            RERANK_SYSTEM, prompt, RERANK_SCHEMA, max_tokens=2_048, extra_body=NO_THINKING)
     except Exception as exc:
-        # The docstring above already promises "the whole call failing is
-        # treated as not relevant" (caller falls back to the unfiltered
-        # pool) — found live, 2026-12-02: that promise wasn't actually
-        # kept, there was no try/except here at all, so a real exception
-        # (e.g. a timeout on a slow draw from Nebius's shared endpoint)
-        # propagated straight out of lookup() and failed the whole
-        # request instead of degrading.
         logging.warning("rerank failed, treating all candidates as not relevant: %s", exc)
         return [], dict(_ZERO_USAGE)
-    by_id = {j["id"]: j["relevant"] for j in result["judgments"]}
-    relevant_ids = {c["id"] for c in candidates if by_id.get(c["id"], False)}
-    return [c for c in candidates if c["id"] in relevant_ids], usage
+    relevant_set = {
+        idx for idx in (result.get("relevant_indices") or [])
+        if isinstance(idx, int) and 0 <= idx < len(candidates)
+    }
+    return [c for i, c in enumerate(candidates) if i in relevant_set], usage
 
 
 DECOMPOSE_SCHEMA = {
@@ -141,27 +114,19 @@ DECOMPOSE_SYSTEM = (
 )
 
 
-def decompose_query(question: str, patient: PatientContext) -> tuple[list[str], dict]:
-    """Found live, 2026-11-30: a compound question ("what does X suggest,
-    and is Y appropriate") searched as one embedding, diluting both
-    topics into a single vector that matches neither well — no evidence
-    yet that this is costing real recall (recall_eval.py's 12 cases are
-    all single-topic), built anyway per explicit instruction to build it
-    regardless. One Role.ANSWER_ENGINE call, same role/pattern
-    form_search_query() already uses — added cost on every lookup()
-    call, not just compound ones, since there's no free way to tell
-    a question is compound without asking.
-
-    Returns ([question], zero usage) on any failure — same "degrade to
-    the pre-decomposition behavior, never fail the whole lookup over one
-    bad call" pattern as rerank()'s and generate_chunk_context()'s own
-    fallbacks — and ([question], real usage) whenever the model judges
-    the question atomic, which recall_eval.py's own cases should hit
-    every time."""
-    prompt = f"Client context:\n{patient.as_query_text()}\n\nQuestion: {question}"
+def decompose_query(question: str, patient: PatientContext, recent_turns: str = "") -> tuple[list[str], dict]:
+    """Splits a genuinely compound question into 1-3 standalone sub-queries
+    (or returns [question] when atomic), resolving follow-up pronouns against
+    optional compact `recent_turns` when provided. Falls back to [question]
+    on any failure."""
+    recent_block = (
+        f"\n\nRecent conversation context (use to resolve follow-up references into standalone sub-queries):\n{recent_turns}"
+        if recent_turns else ""
+    )
+    prompt = f"Client context:\n{patient.as_query_text()}{recent_block}\n\nQuestion: {question}"
     try:
         result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-            DECOMPOSE_SYSTEM, prompt, DECOMPOSE_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+            DECOMPOSE_SYSTEM, prompt, DECOMPOSE_SCHEMA, max_tokens=2_048, extra_body=NO_THINKING)
         sub_queries = [q.strip() for q in result.get("sub_queries") or [] if q.strip()]
         return sub_queries or [question], usage
     except Exception as exc:
@@ -215,7 +180,8 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
 def lookup(question: str, patient: PatientContext, min_grade: int,
           top_k: int | None = None,
           accessible_private_ids: set[str] | None = None,
-          folder: str = "", topic: str = "") -> TraversalResult:
+          folder: str = "", topic: str = "",
+          recent_turns: str = "") -> TraversalResult:
     """One Postgres vector query, no graph traversal/hop-judging at all —
     that part of the speed tradeoff against deep_research stays.
 
@@ -256,7 +222,10 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # and all of their candidates are merged/deduped before rerank/cap,
     # same as merging the three searches within one sub-query already
     # works.
-    sub_queries, decompose_usage = decompose_query(question, patient)
+    sub_queries, decompose_usage = (
+        decompose_query(question, patient, recent_turns=recent_turns)
+        if recent_turns else decompose_query(question, patient)
+    )
     with ThreadPoolExecutor(max_workers=max(1, len(sub_queries))) as pool:
         futures = [
             pool.submit(_search_one, sq, patient, min_grade, k,

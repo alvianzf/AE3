@@ -1,5 +1,66 @@
 # Specs changelog
 
+## 2026-12-02 — Fix 2–5 minute Consult stalls: SDK retry multiplier, integer-index judging, 2-step entity-bridged chunk hops, surgical Checker repair, and on-demand document redrafting
+
+Investigated 147s–352s (2.5–5.9 minute) production Consult runs via code
+audit + live VPS `session_turns` / Neo4j telemetry and fixed six
+compounding bottlenecks across retrieval, synthesis, and background work:
+
+- **Disabled hidden 3× SDK retries (`max_retries=0`) and aligned Anthropic
+  fast timeouts** (`app/clients/llm_client.py`, `app/clients/anthropic_client.py`):
+  `OpenAI(...)` and `Anthropic(...)` both default to `max_retries=2` (3
+  attempts per call), which multiplied `chat_json()`'s own 2-attempt loop
+  into `6 × 20.0s = ~123s` per timed-out call — proven on production turn
+  `2026-12-02 06:09` where `discover` (`127.01s`) and `traversal`
+  (`129.68s`) burned `256.7s` in 12 back-to-back 20s timeouts before
+  discarding all judgments anyway. Also ported `_FAST_TIMEOUT_SECONDS =
+  20.0` for `Role.ANSWER_ENGINE` onto `AnthropicLLMClient.chat_json()`.
+- **Switched `llm_judge_relevance` and `general_lookup.rerank` from UUID
+  echoing to 0-based integer index lists (`relevant_indices`,
+  `max_tokens=2_048`)** (`app/retrieval/traversal.py`,
+  `app/retrieval/general_lookup.py`): asking `Qwen3-30B-Instruct` to echo
+  30–40 full `uuid:chunk_index` strings generated ~1,500 output tokens
+  (taking 23–31s -> guaranteed >20s timeout) AND caused `29/29` candidates
+  to fail ID-matching when UUIDs were mangled (`2026-12-01 17:30`).
+  Numbering candidates `[0]..[N-1]` shrinks output to ~15 tokens (<1.5s)
+  and makes ID mismatches impossible.
+- **Eliminated duplicate Hop-0 re-judging and bridged `Chunk -> Entity ->
+  Chunk` directly while skipping mega-hubs** (`app/retrieval/traversal.py`,
+  `app/retrieval/seed_search.py`, `app/graph/store.py`): `two_stage_discover`
+  now judges the combined unique Stage-1 seed + 1-hop Chunk pool once and
+  marks `SeedResult.seeds_judged = True` so `retrieve_streaming()` skips
+  its duplicate silent Hop-0 call. `store.fetch_hop_neighbors()` now hops
+  directly to unvisited `:Chunk` passages across rare/specific shared
+  entities (`2 <= degree <= 300`, skipping 1,400–1,870-edge mega-hubs like
+  `inflammation`, `oestrogen`, `stress`, `cortisol`) rather than returning
+  bare zero-text `:Entity` nodes, and `seed_search.seed()` runs its three
+  Neo4j queries concurrently.
+- **Separated multi-turn Reasoner history from retrieval queries and
+  deduplicated pre-stream embeddings** (`app/main.py`,
+  `app/patient/context.py`, `app/clinical_patterns.py`): `me_consult` was
+  embedding `body.question` 3× sequentially and pasting 6 full prior turns
+  + the opening briefing onto `question` across every hop (80k–166k input
+  tokens per consult). Now embeds `raw_question` once inside `stream()`,
+  runs client-doc and clinical-pattern lookups concurrently, passes only a
+  compact `recent_turns` snippet to query formation/decomposition for
+  pronoun resolution, and backgrounds unsummarized prior-session backfill
+  on implicit session start.
+- **Replaced full `Kimi-K3` Reasoner retry on `"weak"` Checker verdicts
+  with fast surgical repair + switched per-turn auto-redrafting to
+  on-demand** (`app/reasoning/reasoner.py`, `app/main.py`,
+  `web/src/routes/(practitioner)/practitioner/consult/+page.svelte`,
+  `web/src/lib/components/consult/DocumentPane.svelte`): a single weak
+  sentence previously re-ran non-streaming `Role.REASONER` (`Kimi-K3` CoT,
+  measured at `243.4s` on `2026-12-01 17:38`); `revise_unsupported_fast()`
+  now edits/drops only the flagged sentences via `Role.CHECKER`
+  (`NO_THINKING`, ~1–3s) before re-checking and stripping. Removed
+  `autoRedraftBothDocuments()` firing 2 background `Role.REASONER` streams
+  after every chat turn on the single Uvicorn worker in favor of a
+  highlighted **Update from chat** button in `DocumentPane`.
+
+Touches `architecture.md`, `retrieval-and-consult.md`, and
+`client-record.md`.
+
 ## 2026-12-02 — Reset Ask the Library state on logout — was leaking across accounts
 
 Found live: a superadmin logged out and into a different admin account

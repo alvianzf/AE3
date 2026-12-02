@@ -18,7 +18,11 @@ os.environ.setdefault("NEBIUS_API_KEY", "test")
 
 from app.patient.context import PatientContext
 from app.retrieval.seed_search import SeedResult
-from app.retrieval.traversal import GraphTraversalRetriever
+from app.retrieval.traversal import (
+    GraphTraversalRetriever,
+    llm_judge_relevance,
+    two_stage_discover,
+)
 
 
 def _patient() -> PatientContext:
@@ -178,6 +182,52 @@ class TraversalStoppingTests(unittest.TestCase):
             result = retriever.retrieve("question", _patient(), _seed("seed1", "seed2"))
 
         self.assertEqual({r["id"] for r in result.accumulated}, {"seed1", "seed2"})
+
+    def test_two_stage_discover_skips_duplicate_hop0_rejudgment(self):
+        """Found live, 2026-12-02: two_stage_discover() judged Stage 1
+        candidates and then retrieve_streaming() immediately re-judged the
+        entire frontier at Hop 0. With `seeds_judged=True`, Stage 2 starts
+        directly at Hop 1 while preserving Stage 1's hop=0 path_log."""
+        judge_calls = []
+
+        def tracking_judge(question, patient, accumulated, candidates):
+            judge_calls.append([c["id"] for c in candidates])
+            return [{"id": c["id"], "relevant": True, "reason": ""} for c in candidates], dict(_ZERO_USAGE)
+
+        with patch("app.retrieval.traversal.seed_search.seed", return_value=_seed("s1")), \
+                patch("app.retrieval.traversal.store.fetch_hop_neighbors") as fetch:
+            fetch.side_effect = [
+                [_candidate("n1")],  # Stage 1 1-hop neighbor
+                [],                  # Stage 2 Hop 1 has no further neighbors
+            ]
+            seed_res = two_stage_discover("question", _patient(), min_grade=7, judge_fn=tracking_judge)
+            self.assertTrue(seed_res.seeds_judged)
+            retriever = GraphTraversalRetriever(max_depth=2, judge_fn=tracking_judge)
+            result = retriever.retrieve("question", _patient(), seed_res)
+
+        # Exactly ONE judge call total (the combined Stage 1 pool), NOT a second Hop-0 call!
+        self.assertEqual(len(judge_calls), 1)
+        self.assertEqual(judge_calls[0], ["s1", "n1"])
+        self.assertEqual({r["id"] for r in result.accumulated}, {"s1", "n1"})
+        self.assertEqual({e.candidate_id for e in result.path_log}, {"s1", "n1"})
+
+    def test_llm_judge_relevance_uses_integer_indices_not_uuid_echo(self):
+        """Found live, 2026-12-02: echoing 30-40 UUIDs in JSON caused both
+        timeout blowups and 29/29 mangled-ID drops. Integer indices align
+        back to candidates deterministically."""
+        cands = [_candidate("uuid-aaa:0"), _candidate("uuid-bbb:1"), _candidate("uuid-ccc:2")]
+        with patch("app.retrieval.traversal.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"relevant_indices": [0, 2, 99]},
+                {"input_tokens": 12, "output_tokens": 4},
+            )
+            judgments, usage = llm_judge_relevance("question", _patient(), [], cands)
+
+        self.assertEqual(
+            [(j["id"], j["relevant"]) for j in judgments],
+            [("uuid-aaa:0", True), ("uuid-bbb:1", False), ("uuid-ccc:2", True)],
+        )
+        self.assertEqual(usage, {"input_tokens": 12, "output_tokens": 4})
 
 
 if __name__ == "__main__":

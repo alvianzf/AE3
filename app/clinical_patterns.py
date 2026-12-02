@@ -110,16 +110,19 @@ def extract_and_save_patterns(document_text: str) -> int:
     return len(patterns)
 
 
-def relevant_patterns_text(query_text: str, top_k: int = 5) -> str:
+def relevant_patterns_text(query_text: str, top_k: int = 5,
+                           query_embedding: list[float] | None = None) -> str:
     """A compact text block of the most relevant patterns from the pooled
     library for the given consult question/instruction, formatted for
     direct inclusion in a reasoning prompt — or "" if the library has
-    nothing relevant yet (a brand-new platform, or an embed failure),
-    which callers should treat as a no-op, not an error."""
-    try:
-        [query_embedding] = get_llm_client(Role.EMBEDDER).embed([query_text])
-    except Exception:
-        return ""
+    nothing relevant yet (a brand-new platform, or an embed failure).
+    Accepts an optional pre-computed `query_embedding` to avoid a duplicate
+    Embedder round-trip when the caller already embedded `query_text`."""
+    if query_embedding is None:
+        try:
+            [query_embedding] = get_llm_client(Role.EMBEDDER).embed([query_text])
+        except Exception:
+            return ""
     hits = core_store.search_clinical_patterns(query_embedding, top_k=top_k)
     if not hits:
         return ""

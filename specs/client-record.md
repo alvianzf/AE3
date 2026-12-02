@@ -418,7 +418,12 @@ few seconds later than the upload itself.
   on beyond that session's own (often empty) chat turns and correctly
   refused to fabricate, which looked like a total failure rather than a
   missing-data bug. The draft is then checked with `llm_checker.check()`
-  (unsupported sentences stripped) before the `result` event ships. This
+  (unsupported sentences stripped) before the `result` event ships. In the
+  Consult UI (`DocumentPane.svelte`), redrafting after new chat turns is
+  practitioner-triggered on demand (via the highlighted **Update from
+  chat** / **Regenerate** button or **Ask AI**), never fired automatically
+  in the background on every chat turn, so background drafting never
+  contends with live consult questions on the single worker. This
   route **deliberately does not call `vault.save_document()`** — the
   draft text still has raw `[1]`-style markers; the TipTap editor
   resolves those against the returned `sources` list client-side and

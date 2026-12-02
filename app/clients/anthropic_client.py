@@ -17,7 +17,7 @@ import json
 import logging
 from typing import Callable
 
-from anthropic import Anthropic
+from anthropic import APITimeoutError, Anthropic
 
 from ..config import get_config
 
@@ -25,6 +25,7 @@ cfg = get_config()
 _log = logging.getLogger(__name__)
 
 _CHAT_TIMEOUT_SECONDS = 90.0  # same budget as llm_client.LLMClient
+_FAST_TIMEOUT_SECONDS = 20.0  # matches llm_client._FAST_TIMEOUT_SECONDS for answer_engine
 
 # A health check must fail fast, not hang — same reasoning as
 # llm_client.LLMClient.ping() (which scopes its own probe down from the
@@ -72,7 +73,12 @@ class AnthropicLLMClient:
     def __init__(self, role, model: str):
         self.role = role
         self.model = model
-        self._client = Anthropic(api_key=cfg.anthropic_api_key, timeout=_CHAT_TIMEOUT_SECONDS)
+        # max_retries=0: same reasoning as llm_client.LLMClient — the SDK's
+        # default max_retries=2 triples every timeout when combined with
+        # chat_json()'s own retry.
+        self._client = Anthropic(
+            api_key=cfg.anthropic_api_key, timeout=_CHAT_TIMEOUT_SECONDS, max_retries=0
+        )
 
     def _clamp(self, max_tokens: int) -> int:
         cap = _MAX_OUTPUT_TOKENS.get(self.model)
@@ -100,26 +106,32 @@ class AnthropicLLMClient:
         # adaptive-family {"type": "disabled"} value) — only the
         # adaptive-thinking models (Opus 5/Sonnet 5) need it said explicitly.
         kwargs = {"thinking": {"type": "disabled"}} if "haiku" not in self.model else {}
+        timeout = _FAST_TIMEOUT_SECONDS if getattr(self.role, "value", "") == "answer_engine" else _CHAT_TIMEOUT_SECONDS
 
         def _attempt():
-            response = self._client.messages.create(
-                model=self.model,
-                max_tokens=self._clamp(max_tokens),
-                system=_cacheable_system(system),
-                messages=[{"role": "user", "content": prompt}],
-                tools=[tool],
-                tool_choice={"type": "tool", "name": "emit"},
-                **kwargs,
-            )
+            try:
+                response = self._client.with_options(timeout=timeout).messages.create(
+                    model=self.model,
+                    max_tokens=self._clamp(max_tokens),
+                    system=_cacheable_system(system),
+                    messages=[{"role": "user", "content": prompt}],
+                    tools=[tool],
+                    tool_choice={"type": "tool", "name": "emit"},
+                    **kwargs,
+                )
+            except APITimeoutError:
+                return None, None, True
             for block in response.content:
                 if block.type == "tool_use" and block.name == "emit":
-                    return block.input, response
-            return None, response
+                    return block.input, response, False
+            return None, response, False
 
-        parsed, response = _attempt()
+        parsed, response, timed_out = _attempt()
         if parsed is None:
-            parsed, response = _attempt()
+            parsed, response, timed_out = _attempt()
         if parsed is None:
+            if timed_out:
+                raise TimeoutError(f"{self.model} ({self.role.value}) timed out twice at {timeout}s each")
             raise ValueError(f"{self.model} ({self.role.value}) returned no tool_use block (twice)")
         usage = self._usage(response)
         try:

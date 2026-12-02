@@ -12,7 +12,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from ..clients.llm_client import Role, get_client
+from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..graph import store
 from ..patient.context import PatientContext
 from ..retrieval.traversal import TraversalResult
@@ -212,6 +212,51 @@ def answer(question: str, patient: PatientContext, traversal: TraversalResult,
     return ReasonedAnswer(text=text, usage=usage, citations=traversal.accumulated)
 
 
+_SURGICAL_REVISE_SYSTEM = (
+    "You are editing an already-written clinical consultation answer to fix "
+    "ONLY the specific unsupported sentences flagged by a fact-checker.\n\n"
+    "Rules:\n"
+    "- Keep every other sentence, Markdown heading, bullet, and inline [N] "
+    "citation verbatim.\n"
+    "- For each flagged unsupported sentence, either rewrite ONLY that sentence "
+    "so every fact in it is directly stated by one of the numbered [N] context "
+    "passages or client context (citing [N]), OR remove that sentence cleanly.\n"
+    "- Never introduce any new clinical claim, number, or recommendation not "
+    "explicitly stated in the provided context.\n"
+    "- Return ONLY the revised answer Markdown, with no preamble or commentary."
+)
+
+
+def revise_unsupported_fast(
+    draft_text: str, patient: PatientContext, traversal: TraversalResult,
+    unsupported: list[str],
+) -> ReasonedAnswer:
+    """Fast surgical revision on Role.CHECKER (NO_THINKING) instead of re-running
+    a full non-streaming Role.REASONER pass from scratch.
+
+    Found live, 2026-12-01/02: calling `answer()` (Kimi-K3 with extended
+    thinking) when `llm_checker` flagged 1-2 sentences re-ran a full
+    chain-of-thought synthesis, pushing `reasoner` to 243s on a single turn.
+    Editing or dropping only the flagged sentences in an already-written draft
+    is a bounded text-editing step (~1-3s on Qwen3-30B-Instruct / Sonnet 5
+    with thinking disabled), and `llm_checker.check()` + `_strip_unsupported()`
+    still verify the result afterward."""
+    block = "\n\n".join(
+        f"[{i + 1}] {_label(node)}" for i, node in enumerate(traversal.accumulated)
+    ) or "(none)"
+    flagged = "\n".join(f"- {s}" for s in unsupported)
+    prompt = (
+        f"Client context:\n{patient.as_query_text()}\n\n"
+        f"Numbered context passages:\n---\n{block}\n---\n\n"
+        f"Flagged unsupported sentences to ground in the passages above or remove:\n{flagged}\n\n"
+        f"Draft answer to edit:\n---\n{draft_text}\n---"
+    )
+    text, usage = get_client(Role.CHECKER).chat_text(
+        _SURGICAL_REVISE_SYSTEM, prompt, max_tokens=4_096, extra_body=NO_THINKING
+    )
+    return ReasonedAnswer(text=text or draft_text, usage=usage, citations=traversal.accumulated)
+
+
 def answer_streaming(question: str, patient: PatientContext, traversal: TraversalResult,
                      unsupported: list[str] | None = None, pattern_context: str | None = None):
     """Same prompt as answer() above, but streams the Reasoner's text as
@@ -382,7 +427,7 @@ def summarize_session(transcript: str) -> str:
     # not THE answer, and it runs once per session, so it belongs on the
     # Reader/Checker tier (see llm_client.py's _ANTHROPIC_MODELS comment).
     text, _usage = get_client(Role.CHECKER).chat_text(
-        SUMMARY_SYSTEM, transcript, max_tokens=100_000, extra_body=_NO_THINKING)
+        SUMMARY_SYSTEM, transcript, max_tokens=20_000, extra_body=NO_THINKING)
     return text
 
 
@@ -550,7 +595,7 @@ def generate_consult_intake_summary(history_data: dict, consultation_point: str)
         # runs once per new consultation session, every time, so the tier
         # gap compounds fast. See llm_client.py's _ANTHROPIC_MODELS comment.
         text, _usage = get_client(Role.CHECKER).chat_text(
-            CONSULT_INTAKE_SYSTEM, prompt, max_tokens=100_000, extra_body=_NO_THINKING
+            CONSULT_INTAKE_SYSTEM, prompt, max_tokens=20_000, extra_body=NO_THINKING
         )
         if text and text.strip():
             return text.strip()
@@ -821,5 +866,5 @@ def generate_session_document(
     # worth of sources and history is exactly the kind of synthesis that
     # benefits from it.
     text, usage = get_client(Role.REASONER).chat_text(
-        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=100_000)
+        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=20_000)
     return text, usage, sources

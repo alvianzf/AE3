@@ -11,6 +11,7 @@ already taking.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
@@ -53,18 +54,25 @@ class SeedResult:
     seed_entity_ids: list[str]
     seed_records: dict[str, dict]  # id -> the record store.py returned for it
     usage: dict = field(default_factory=lambda: {"input_tokens": 0, "output_tokens": 0})
+    seeds_judged: bool = False
+    visited_ids: set[str] = field(default_factory=set)
+    pre_path_log: list = field(default_factory=list)
 
 
-def form_search_query(question: str, patient: PatientContext) -> tuple[str, dict]:
-    """Falls back to the raw question text on any failure (a timeout on a
-    slow draw from Nebius's shared endpoint, same risk decompose_query's
-    docstring already covers) rather than crashing the whole seed search —
-    losing the patient-conditioned query is strictly better than no seed
-    search at all."""
-    prompt = f"Client context:\n{patient.as_query_text()}\n\nQuestion: {question}"
+def form_search_query(question: str, patient: PatientContext, recent_turns: str = "") -> tuple[str, dict]:
+    """Falls back to the raw question text on any failure rather than crashing
+    the whole seed search. Optional `recent_turns` supplies compact prior-turn
+    context so follow-up questions ('what about the dose?', 'what else?')
+    resolve into standalone search queries without pasting the entire
+    multi-turn transcript onto `question` everywhere downstream."""
+    recent_block = (
+        f"\n\nRecent conversation context (use only to resolve pronouns/follow-ups in the question):\n{recent_turns}"
+        if recent_turns else ""
+    )
+    prompt = f"Client context:\n{patient.as_query_text()}{recent_block}\n\nQuestion: {question}"
     try:
         result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-            SEARCH_QUERY_SYSTEM, prompt, SEARCH_QUERY_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+            SEARCH_QUERY_SYSTEM, prompt, SEARCH_QUERY_SCHEMA, max_tokens=2_048, extra_body=NO_THINKING)
         return result["search_query"], usage
     except Exception as exc:
         logging.warning("search query formation failed, searching the raw question: %s", exc)
@@ -75,7 +83,9 @@ def seed(question: str, patient: PatientContext, min_grade: int,
         top_k: int | None = None, weights: dict[str, int] | None = None,
         accessible_private_ids: set[str] | None = None,
         folder: str = "", topic: str = "",
-        max_chunks_per_document: int | None = None) -> SeedResult:
+        max_chunks_per_document: int | None = None,
+        raw_embedding: list[float] | None = None,
+        recent_turns: str = "") -> SeedResult:
     """`min_grade`/`weights` no longer exclude a candidate from seeding —
     grade (and a practitioner's own per-document override,
     vault.get_source_weights()) is a trust signal the Reasoner weighs
@@ -99,28 +109,29 @@ def seed(question: str, patient: PatientContext, min_grade: int,
     top_k = top_k or cfg.traversal_seed_top_k
     weights = weights or {}
     accessible_private_ids = accessible_private_ids or set()
-    search_query, usage = form_search_query(question, patient)
+    search_query, usage = (
+        form_search_query(question, patient, recent_turns=recent_turns)
+        if recent_turns else form_search_query(question, patient)
+    )
 
-    # Found live, 2026-11-30: real answers going missing despite the
-    # source genuinely being in the library, traced to this searching
-    # only one phrasing — the LLM-formed search_query. A single paraphrase
-    # can drift from how the source material actually words things, with
-    # no retry if it misses. Embedding the practitioner's own raw question
-    # too (one extra string in the same batched Embedder call, no new LLM
-    # reasoning call) searches a second angle instead of trusting one
-    # phrasing to find everything, the way a careful search would retry
-    # with different wording before concluding nothing exists.
-    query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([search_query, question])
-    vector_hits = store.seed_chunks_by_vector(query_embedding, top_k)
-    raw_vector_hits = store.seed_chunks_by_vector(raw_embedding, top_k)
-    fulltext_hits = store.seed_chunks_by_fulltext(search_query, top_k)
+    # Reuse `raw_embedding` when the caller already embedded `question` for
+    # patient-document / clinical-pattern lookup; otherwise embed both in one
+    # batched call. Run the three independent Neo4j seed queries concurrently.
+    if raw_embedding is not None:
+        [query_embedding] = get_client(Role.EMBEDDER).embed([search_query])
+    else:
+        query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([search_query, question])
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        vf = pool.submit(store.seed_chunks_by_vector, query_embedding, top_k)
+        rvf = pool.submit(store.seed_chunks_by_vector, raw_embedding, top_k)
+        ftf = pool.submit(store.seed_chunks_by_fulltext, search_query, top_k)
+        vector_hits = vf.result()
+        raw_vector_hits = rvf.result()
+        fulltext_hits = ftf.result()
 
     records: dict[str, dict] = {}
     for hit in (*vector_hits, *raw_vector_hits, *fulltext_hits):
         records.setdefault(hit["id"], hit)
-    # A private chunk (specs/v6.9/01) this practitioner has no grant for
-    # never becomes a seed in the first place — a real access-control
-    # gate, unlike grade/weight above.
     chunk_ids = [
         cid for cid, r in records.items()
         if (not r.get("is_private") or r.get("document_id") in accessible_private_ids)
@@ -136,22 +147,14 @@ def seed(question: str, patient: PatientContext, min_grade: int,
             per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
             capped_ids.append(cid)
         chunk_ids = capped_ids
-    # Grade/weight still orders the seeds — a higher-trust source lists
-    # (and gets cited) ahead of a lower-trust one reaching the same
-    # question, same reasoning as GraphTraversalRetriever's own sort of
-    # the final accumulated context.
     chunk_ids.sort(key=lambda cid: weights.get(records[cid].get("document_id"), records[cid].get("grade", 0)),
                    reverse=True)
     records = {cid: records[cid] for cid in chunk_ids}
 
-    for entity in store.entities_mentioned_by_chunks(chunk_ids):
-        records.setdefault(entity["id"], entity)
-
-    entity_ids = [rid for rid, r in records.items() if not store.is_chunk(r)]
     return SeedResult(
         search_query=search_query,
         seed_chunk_ids=chunk_ids,
-        seed_entity_ids=entity_ids,
+        seed_entity_ids=[],
         seed_records=records,
         usage=usage,
     )

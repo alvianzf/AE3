@@ -225,7 +225,7 @@ class RerankTests(unittest.TestCase):
     def test_drops_candidates_judged_not_relevant(self):
         with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
             mocked_get_client.return_value.chat_json.return_value = (
-                {"judgments": [{"id": "a", "relevant": True}, {"id": "b", "relevant": False}]},
+                {"relevant_indices": [0]},
                 {"input_tokens": 1, "output_tokens": 1},
             )
             kept, usage = general_lookup.rerank("q", _patient(), self._candidates())
@@ -233,13 +233,12 @@ class RerankTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in kept], ["a"])
         self.assertEqual(usage, {"input_tokens": 1, "output_tokens": 1})
 
-    def test_missing_judgment_defaults_to_not_relevant(self):
-        """A candidate the model drops from its response is treated as
-        not relevant, not as crashing the call — same conservative
-        default traversal.py's llm_judge_relevance() uses."""
+    def test_out_of_range_or_omitted_index_defaults_to_not_relevant(self):
+        """Indices omitted from `relevant_indices` are dropped, and any
+        out-of-bounds index the model invents is ignored safely."""
         with patch("app.retrieval.general_lookup.get_client") as mocked_get_client:
             mocked_get_client.return_value.chat_json.return_value = (
-                {"judgments": [{"id": "a", "relevant": True}]},  # "b" never mentioned
+                {"relevant_indices": [0, 99, -1]},
                 {"input_tokens": 1, "output_tokens": 1},
             )
             kept, _ = general_lookup.rerank("q", _patient(), self._candidates())

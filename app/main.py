@@ -3475,76 +3475,61 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     patient = get_patient_context(practitioner_id, body.client_id)
     if patient is None:
         raise HTTPException(404, "no such client")
-    load_relevant_documents(patient, practitioner_id, body.question)
-    # Pooled, de-identified patterns from other consultations across the
-    # whole platform (app/clinical_patterns.py) — best-effort, never
-    # blocks the consult if the library has nothing relevant yet or the
-    # lookup itself fails.
-    try:
-        pattern_context = clinical_patterns.relevant_patterns_text(body.question)
-    except Exception:
-        pattern_context = ""
 
+    raw_question = body.question.strip()
     session_id = body.session_id
     if session_id and vault.get_session(practitioner_id, session_id) is None:
         raise HTTPException(404, "no such consultation")
     if not session_id:
         now_ts = vault._now()
-        # Backfill any prior session that has real turns but was never
-        # summarized (the manual "Summarize" button on the client detail
-        # page is easy to forget — found live, 2026-11-25, on a real
-        # multi-session client where none of 5 prior sessions had ever
-        # been summarized, so this opening briefing had nothing but raw
-        # entry tags to draw from). Best-effort per session: one failure
-        # (a transient API error) must not block starting this new
-        # session over an unrelated prior one.
-        for prior in vault.list_sessions(practitioner_id, body.client_id):
-            if prior.get("turns") and not prior.get("summary"):
-                try:
-                    _summarize_and_save_session(practitioner_id, body.client_id, prior["id"])
-                except Exception:
-                    logging.exception(
-                        "auto-backfill session summary failed for session %s", prior["id"])
+        # Backfill unsummarized prior sessions in the background rather than
+        # blocking the live consult stream on N sequential LLM calls.
+        unsummarized_ids = [
+            prior["id"] for prior in vault.list_sessions(practitioner_id, body.client_id)
+            if prior.get("turns") and not prior.get("summary")
+        ]
+        if unsummarized_ids:
+            def _backfill_prior_summaries(pids: list[str]) -> None:
+                for pid in pids:
+                    try:
+                        _summarize_and_save_session(practitioner_id, body.client_id, pid)
+                    except Exception:
+                        logging.exception("auto-backfill session summary failed for session %s", pid)
+            background_tasks.add_task(_backfill_prior_summaries, unsummarized_ids)
         history_data = vault.get_patient_history_up_to(practitioner_id, body.client_id, now_ts)
-        init_summary = reasoner.generate_consult_intake_summary(history_data, now_ts)
+        # Deterministic summary is instantaneous (0ms) — implicit session
+        # creation on a direct question shouldn't add an extra pre-stream LLM
+        # round-trip before retrieval even begins.
+        init_summary = reasoner.format_deterministic_consult_summary(history_data, now_ts)
         session_id = vault.create_session(
-            practitioner_id, body.client_id, body.question, initial_summary=init_summary, started_at=now_ts
+            practitioner_id, body.client_id, raw_question, initial_summary=init_summary, started_at=now_ts
         )["id"]
-        # Same auto-draft as the explicit "Start session" button
-        # (me_init_session) — a session can also start implicitly here,
-        # by asking a question directly without calling sessions/init
-        # first, and shouldn't end up with a blank document pane just
-        # because it started differently.
         background_tasks.add_task(
             _auto_draft_session_documents, practitioner_id, body.client_id, session_id,
-            patient.as_query_text(), reasoner.format_deterministic_consult_summary(history_data, now_ts),
+            patient.as_query_text(), init_summary,
         )
     else:
         existing = vault.get_session(practitioner_id, session_id)
         if existing and existing.get("title") == "Consultation Session":
-            vault.update_session_title(practitioner_id, session_id, body.question)
+            vault.update_session_title(practitioner_id, session_id, raw_question)
 
     history = vault.session_history(practitioner_id, session_id)[-6:]
     session_rec = vault.get_session(practitioner_id, session_id)
     initial_summary = session_rec.get("initial_summary") if session_rec else None
-    # Applied throughout seed search and every traversal hop below — never
-    # the shared admin grade — so a practitioner's own down/up-weight
-    # actually affects only their own consultations (specs/v2/14 addendum #5).
     weights = vault.get_source_weights(practitioner_id)
-    # Which private documents (specs/v6.9/01) this practitioner has an
-    # explicit admin grant for — threaded through the same way `weights`
-    # is, into every retrieval path a private document could otherwise
-    # leak through.
     accessible_private = core_store.get_accessible_document_ids(practitioner_id)
-    # specs/graph-traversal-rag — the new pipeline's calls (seed formation,
-    # per-hop judging, reasoning) don't yet each take a separate `history`
-    # parameter the way the old select_sources()/answer() did; folded into
-    # the question text instead as a pragmatic stopgap so multi-turn
-    # continuity ("and the dose?") isn't silently dropped. Threading
-    # `history` as a real parameter through seed_search/traversal/reasoner
-    # is cleaner and worth doing as a follow-up, not done here.
+
+    # Full multi-turn transcript goes ONLY to the final Reasoner/Turbo prompt
+    # for conversational continuity. Retrieval and Checker get `raw_question`
+    # plus a compact `recent_turns` snippet (last 3 turns, truncated) for
+    # resolving follow-up pronouns — found live, 2026-12-02: pasting 6 full
+    # turns + the opening briefing onto `question` everywhere bloated every
+    # hop call to 80k-166k input tokens per consult and diluted embeddings.
     history_block = "\n\n".join(
         f"Practitioner asked: {t['question']}\nYou answered: {t['answer']}" for t in history
+    )
+    recent_turns = "\n".join(
+        f"Q: {t['question']} -> A: {(t['answer'] or '')[:300]}" for t in history[-3:]
     )
     prior_parts = []
     if initial_summary:
@@ -3552,8 +3537,8 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     if history_block:
         prior_parts.append(f"Earlier in this consultation:\n{history_block}")
     context_prefix = "\n\n".join(prior_parts)
-    question = f"Earlier in this consultation:\n---\n{context_prefix}\n---\n\n{body.question}" \
-        if context_prefix else body.question
+    reasoner_question = f"Earlier in this consultation:\n---\n{context_prefix}\n---\n\n{raw_question}" \
+        if context_prefix else raw_question
 
     def _sse(event: dict) -> str:
         return f"data: {json.dumps(event)}\n\n"
@@ -3570,26 +3555,35 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
         step_times: dict[str, float] = {}
 
         def _timed_done(event: dict, t0: float) -> dict:
-            # Real wall-clock per step, not just token counts — found
-            # live, 2026-09-14: a practitioner watching "running..." has
-            # no way to tell a genuinely-slow-but-working step (a large
-            # deep-research context legitimately taking 30-80s) from an
-            # actually-stuck one without this. Recorded by agent name so
-            # the final result can carry a full step-by-step breakdown,
-            # not just each event's own instant.
             dt = round(time.monotonic() - t0, 2)
             step_times[event["agent"]] = step_times.get(event["agent"], 0) + dt
             return {**event, "duration_s": dt}
 
         try:
+            # Embed `raw_question` once inside the stream (not 3x sequentially
+            # before the first SSE frame) and run client-document + clinical-
+            # pattern lookups concurrently; pass `question_embedding` forward
+            # into `two_stage_discover` as well.
+            question_embedding: list[float] | None = None
+            try:
+                [question_embedding] = get_llm_client(LLMRole.EMBEDDER).embed([raw_question])
+            except Exception:
+                question_embedding = None
+            with ThreadPoolExecutor(max_workers=2) as prep_pool:
+                doc_fut = prep_pool.submit(
+                    load_relevant_documents, patient, practitioner_id, raw_question, question_embedding
+                )
+                pat_fut = prep_pool.submit(
+                    clinical_patterns.relevant_patterns_text, raw_question, 5, question_embedding
+                )
+                doc_fut.result()
+                try:
+                    pattern_context = pat_fut.result()
+                except Exception:
+                    pattern_context = ""
+
             draft_text = None
             if body.retrieval_mode == "turbo":
-                # Turbo mode (specs/v9) — answers from general knowledge
-                # FIRST, given only the library's document titles, then
-                # runs a real RAG search afterward to check whether the
-                # draft has any basis in the library. Inverts every other
-                # mode's "retrieve, then ground the answer in it" order —
-                # see app/reasoning/turbo.py's module docstring.
                 yield _sse({"event": "agent_start", "agent": "turbo_draft"})
                 t0 = time.monotonic()
                 titles = turbo.list_accessible_titles(
@@ -3597,7 +3591,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                     folder=body.folder, topic=body.topic)
                 draft_usage = {"input_tokens": 0, "output_tokens": 0}
                 for kind, payload in turbo.draft_answer_streaming(
-                        question, patient, titles, pattern_context=pattern_context):
+                        reasoner_question, patient, titles, pattern_context=pattern_context):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
                     else:
@@ -3605,11 +3599,6 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                 _track(draft_usage)
                 yield _sse(_timed_done({"event": "agent_done", "agent": "turbo_draft", **draft_usage}, t0))
 
-                # Verification: a real RAG search, using the draft itself
-                # as the query — general_lookup is the right tool here
-                # (one fast pgvector call, no query-forming LLM round-trip
-                # needed since there's already text to search with). This
-                # is the "does this have basis in the library" check.
                 yield _sse({"event": "agent_start", "agent": "lookup"})
                 t0 = time.monotonic()
                 traversal = general_lookup.lookup(draft_text, patient, body.min_grade,
@@ -3620,50 +3609,29 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                            "accumulated": len(traversal.accumulated)}, t0))
                 search_query_repr = "(verification search over the drafted answer)"
             elif body.retrieval_mode == "general_lookup":
-                # One pgvector query, no Neo4j round-trip — see
-                # app/retrieval/general_lookup.py's module docstring for
-                # why this deliberately skips the query-forming LLM call
-                # deep_research's seed_search stage makes.
                 yield _sse({"event": "agent_start", "agent": "lookup"})
                 t0 = time.monotonic()
-                traversal = general_lookup.lookup(question, patient, body.min_grade,
+                traversal = general_lookup.lookup(raw_question, patient, body.min_grade,
                                                   accessible_private_ids=accessible_private,
-                                                  folder=body.folder, topic=body.topic)
+                                                  folder=body.folder, topic=body.topic,
+                                                  recent_turns=recent_turns)
                 _track(traversal.usage)
                 yield _sse(_timed_done({"event": "agent_done", "agent": "lookup", **traversal.usage,
                            "accumulated": len(traversal.accumulated)}, t0))
-                # body.question, not `question` — the latter has the entire
-                # multi-turn history block prepended for the embedding call
-                # above, and showing that raw in "How it searched" dumped
-                # the whole conversation transcript into the seed-query
-                # display instead of what the practitioner actually typed
-                # (found live, 2026-09-15).
-                search_query_repr = body.question
+                search_query_repr = raw_question
             else:
-                # Stage 1 of two-stage retrieval (app/retrieval/traversal.py's
-                # two_stage_discover): a deliberately wide, document-capped
-                # seed plus one un-judged structural hop plus one batched
-                # diversity ranking — replaces the old plain seed_search.seed()
-                # call here specifically to fix low cross-document recall
-                # (found live: the old design's narrow per-hop limit, judged
-                # immediately every hop, compounded into narrowing onto 1-2
-                # documents well before traversal was done). Still reported
-                # under "seed_search" wasn't honest about what's now a
-                # richer step than plain seeding, hence the renamed agent.
                 yield _sse({"event": "agent_start", "agent": "discover"})
                 t0 = time.monotonic()
-                seed_result = two_stage_discover(question, patient, body.min_grade, weights=weights,
-                                                 accessible_private_ids=accessible_private,
-                                                 folder=body.folder, topic=body.topic)
+                seed_result = two_stage_discover(
+                    raw_question, patient, body.min_grade, weights=weights,
+                    accessible_private_ids=accessible_private,
+                    folder=body.folder, topic=body.topic,
+                    raw_embedding=question_embedding, recent_turns=recent_turns,
+                )
                 _track(seed_result.usage)
                 yield _sse(_timed_done({"event": "agent_done", "agent": "discover", **seed_result.usage}, t0))
                 search_query_repr = seed_result.search_query
 
-                # Stage 2: the existing hop-by-hop traversal, unchanged,
-                # just starting from stage 1's diverse frontier instead of a
-                # narrow single-document-leaning seed, and budgeted for
-                # fewer additional hops (traversal_stage2_max_depth) since
-                # stage 1 already did the breadth-finding work.
                 yield _sse({"event": "agent_start", "agent": "traversal"})
                 t0 = time.monotonic()
                 retriever = GraphTraversalRetriever(min_grade=body.min_grade,
@@ -3672,13 +3640,8 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                                                     accessible_private_ids=accessible_private,
                                                     folder=body.folder, topic=body.topic)
                 traversal = None
-                # A broad question can legitimately run every hop up to
-                # max_depth, each a full LLM round-trip — retrieve_streaming()
-                # reports progress after each one instead of leaving the UI
-                # showing "running..." indistinguishably from actually stuck
-                # for the whole span (specs/v5, live: 90-100s+ on one question).
                 hop_t0 = time.monotonic()
-                for hop_event, hop_payload in retriever.retrieve_streaming(question, patient, seed_result):
+                for hop_event, hop_payload in retriever.retrieve_streaming(raw_question, patient, seed_result):
                     if hop_event == "hop_start":
                         # Reported before the judge_fn call, which is the
                         # expensive part of a hop (60-100s+) — otherwise
@@ -3727,7 +3690,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                         text=draft_text, usage=draft_usage, citations=traversal.accumulated)
                     yield _sse({"event": "agent_start", "agent": "checker"})
                     t0 = time.monotonic()
-                    verdict = llm_checker.check(question, reasoned_for_check, patient.as_query_text())
+                    verdict = llm_checker.check(raw_question, reasoned_for_check, patient.as_query_text())
                     _track(verdict["usage"])
                     yield _sse(_timed_done({"event": "agent_done", "agent": "checker",
                                **verdict["usage"]}, t0))
@@ -3765,16 +3728,10 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                 # settle at the end, not a change to the safety guarantee.
                 reasoned = None
                 for kind, payload in reasoner.answer_streaming(
-                        question, patient, traversal, pattern_context=pattern_context):
+                        reasoner_question, patient, traversal, pattern_context=pattern_context):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
                     elif kind == "thinking":
-                        # Raw, unverified chain-of-thought (see
-                        # chat_text_stream's docstring) — a distinct event
-                        # so the frontend can never mistake it for answer
-                        # text. Never fed to the Checker below, never
-                        # written to vault.add_turn: it exists only while
-                        # this SSE connection is open.
                         yield _sse({"event": "reasoning_delta", "text": payload})
                     else:
                         reasoned = payload
@@ -3782,47 +3739,39 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                 yield _sse(_timed_done({"event": "agent_done", "agent": "reasoner", **reasoned.usage}, t0))
                 answer_text = reasoned.text
                 if body.run_check:
-                    # LLM-as-judge Checker (app/reasoning/llm_checker.py,
-                    # specs/v6.3/02), not the local HHEM classifier
-                    # (app/reasoning/checker.py) — switched back
-                    # 2026-09-15: HHEM's re-measured 6-105s/call was tried
-                    # and reverted again in favor of the LLM-judge's
-                    # 1-4s/call. HHEM is untouched and still selectable by
-                    # swapping this import back.
                     yield _sse({"event": "agent_start", "agent": "checker"})
                     t0 = time.monotonic()
-                    verdict = llm_checker.check(question, reasoned, patient.as_query_text())
+                    verdict = llm_checker.check(raw_question, reasoned, patient.as_query_text())
                     _track(verdict["usage"])
                     yield _sse(_timed_done({"event": "agent_done", "agent": "checker",
                                **verdict["usage"]}, t0))
-                    # Bounded retry, hard-capped at one attempt, same pattern
-                    # as the pre-existing Checker retry: a "weak" verdict
-                    # gets one revision with the same accumulated context
-                    # and the Checker's own unsupported-sentence list.
+                    # Fast surgical revision on Role.CHECKER (NO_THINKING)
+                    # rather than re-running Role.REASONER (Kimi-K3 / Opus 5)
+                    # from scratch — found live, 2026-12-01/02: a full
+                    # Reasoner retry turned 1 weak sentence into a 243s stall.
+                    # If the surgical edit fails or doesn't reduce unsupported
+                    # sentences, `_strip_unsupported` below removes them cleanly.
                     if verdict["verdict"] == "weak":
-                        yield _sse({"event": "agent_start", "agent": "reasoner", "retry": True})
-                        t0 = time.monotonic()
-                        revised_reasoned = reasoner.answer(
-                            question, patient, traversal, unsupported=verdict["unsupported"],
-                            pattern_context=pattern_context)
-                        _track(revised_reasoned.usage)
-                        yield _sse(_timed_done({"event": "agent_done", "agent": "reasoner",
-                                   "retry": True, **revised_reasoned.usage}, t0))
-                        yield _sse({"event": "agent_start", "agent": "checker", "retry": True})
-                        t0 = time.monotonic()
-                        revised_verdict = llm_checker.check(
-                            question, revised_reasoned, patient.as_query_text())
-                        _track(revised_verdict["usage"])
-                        yield _sse(_timed_done({"event": "agent_done", "agent": "checker", "retry": True,
-                                   **revised_verdict["usage"]}, t0))
-                        if (revised_verdict["verdict"] == "pass"
-                                or len(revised_verdict["unsupported"]) < len(verdict["unsupported"])):
-                            answer_text, verdict, revised = revised_reasoned.text, revised_verdict, True
-                    # Whatever's left unsupported after the retry above (or
-                    # immediately, if the retry didn't help) gets cut from
-                    # the answer rather than shipped alongside a warning —
-                    # an unverified claim shouldn't stay in the answer text
-                    # just because it's flagged elsewhere.
+                        try:
+                            yield _sse({"event": "agent_start", "agent": "checker", "retry": True})
+                            t0 = time.monotonic()
+                            revised_reasoned = reasoner.revise_unsupported_fast(
+                                answer_text, patient, traversal, verdict["unsupported"])
+                            _track(revised_reasoned.usage)
+                            revised_verdict = llm_checker.check(
+                                raw_question, revised_reasoned, patient.as_query_text())
+                            _track(revised_verdict["usage"])
+                            combined_usage = {
+                                "input_tokens": revised_reasoned.usage["input_tokens"] + revised_verdict["usage"]["input_tokens"],
+                                "output_tokens": revised_reasoned.usage["output_tokens"] + revised_verdict["usage"]["output_tokens"],
+                            }
+                            yield _sse(_timed_done({"event": "agent_done", "agent": "checker",
+                                       "retry": True, **combined_usage}, t0))
+                            if (revised_verdict["verdict"] == "pass"
+                                    or len(revised_verdict["unsupported"]) < len(verdict["unsupported"])):
+                                answer_text, verdict, revised = revised_reasoned.text, revised_verdict, True
+                        except Exception as exc:
+                            logging.warning("surgical checker revision failed, falling back to strip: %s", exc)
                     if verdict["unsupported"]:
                         answer_text = _strip_unsupported(answer_text, verdict["unsupported"])
         except openai.APIError:
@@ -3973,12 +3922,16 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
     # separate `history` parameter yet) — sourced from the persisted
     # library_chat_turns instead of a session's own turns, and bounded to
     # the last few so an old research thread doesn't balloon every prompt.
+    raw_question = body.question.strip()
     prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6)
     history_block = "\n\n".join(
         f"Practitioner asked: {t['question']}\nYou answered: {t['answer']}" for t in prior_turns
     )
-    question = f"Earlier in this research thread:\n---\n{history_block}\n---\n\n{body.question}" \
-        if history_block else body.question
+    recent_turns = "\n".join(
+        f"Q: {t['question']} -> A: {(t['answer'] or '')[:300]}" for t in prior_turns[-3:]
+    )
+    reasoner_question = f"Earlier in this research thread:\n---\n{history_block}\n---\n\n{raw_question}" \
+        if history_block else raw_question
 
     def _sse(event: dict) -> str:
         return f"data: {json.dumps(event)}\n\n"
@@ -4003,18 +3956,21 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
             if body.retrieval_mode == "general_lookup":
                 yield _sse({"event": "agent_start", "agent": "lookup"})
                 t0 = time.monotonic()
-                traversal = general_lookup.lookup(question, patient, cfg.min_grade,
+                traversal = general_lookup.lookup(raw_question, patient, cfg.min_grade,
                                                   accessible_private_ids=accessible_private,
-                                                  folder=body.folder, topic=body.topic)
+                                                  folder=body.folder, topic=body.topic,
+                                                  recent_turns=recent_turns)
                 _track(traversal.usage)
                 yield _sse(_timed_done({"event": "agent_done", "agent": "lookup", **traversal.usage,
                            "accumulated": len(traversal.accumulated)}, t0))
             else:
                 yield _sse({"event": "agent_start", "agent": "discover"})
                 t0 = time.monotonic()
-                seed_result = two_stage_discover(question, patient, cfg.min_grade, weights=weights,
-                                                 accessible_private_ids=accessible_private,
-                                                 folder=body.folder, topic=body.topic)
+                seed_result = two_stage_discover(
+                    raw_question, patient, cfg.min_grade, weights=weights,
+                    accessible_private_ids=accessible_private,
+                    folder=body.folder, topic=body.topic, recent_turns=recent_turns,
+                )
                 _track(seed_result.usage)
                 yield _sse(_timed_done({"event": "agent_done", "agent": "discover", **seed_result.usage}, t0))
 
@@ -4025,7 +3981,7 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                                                     weights=weights, accessible_private_ids=accessible_private,
                                                     folder=body.folder, topic=body.topic)
                 traversal = None
-                for hop_event, hop_payload in retriever.retrieve_streaming(question, patient, seed_result):
+                for hop_event, hop_payload in retriever.retrieve_streaming(raw_question, patient, seed_result):
                     if hop_event == "hop_start":
                         yield _sse({"event": "agent_progress", "agent": "traversal",
                                    "hop": hop_payload.hop, "max_depth": hop_payload.max_depth,
@@ -4063,7 +4019,7 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                 # "## Next steps" structure and client-consultation framing
                 # in a flow that has no client at all, just a library
                 # question. No `patient` param here on purpose, same reason.
-                for kind, payload in reasoner.library_answer_streaming(body.question, traversal):
+                for kind, payload in reasoner.library_answer_streaming(reasoner_question, traversal):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
                     elif kind == "thinking":

@@ -1277,10 +1277,13 @@ def neighbors_by_embedding(chunk_id: str, top_k: int) -> list[dict]:
         return [dict(r) for r in recs][:top_k]
 
 
-def entities_mentioned_by_chunks(chunk_ids: list[str]) -> list[dict]:
-    """The Entity nodes a set of chunks mentions — used to seed the
-    traversal frontier with entity points alongside the seed chunks
-    themselves (retrieval/seed_search.py)."""
+def entities_mentioned_by_chunks(chunk_ids: list[str], max_degree: int = 300,
+                                 limit: int = 30) -> list[dict]:
+    """The specific Entity nodes a set of chunks mentions — capped and sorted
+    by ascending degree so rare, high-signal clinical concepts come first and
+    platform-wide mega-hubs ('inflammation': 1872 edges, 'oestrogen': 1825,
+    'stress': 1676 — found live, 2026-12-02) are excluded rather than flooding
+    every hop with unranked noise."""
     if not chunk_ids:
         return []
     with session() as s:
@@ -1288,9 +1291,13 @@ def entities_mentioned_by_chunks(chunk_ids: list[str]) -> list[dict]:
             """
             MATCH (c:Chunk)-[:MENTIONS]->(e:Entity)
             WHERE c.id IN $ids
-            RETURN DISTINCT e.id AS id, e.name AS name, e.type AS type
+            WITH DISTINCT e, COUNT { (e)--() } AS deg
+            WHERE deg >= 2 AND deg <= $max_degree
+            RETURN e.id AS id, e.name AS name, e.type AS type
+            ORDER BY deg ASC
+            LIMIT $limit
             """,
-            ids=chunk_ids,
+            ids=chunk_ids, max_degree=max_degree, limit=limit,
         )
         return [dict(r) for r in recs]
 
@@ -1300,45 +1307,48 @@ def fetch_hop_neighbors(frontier_ids: list[str], visited_ids: set[str],
                         weights: dict[str, int] | None = None,
                         accessible_private_ids: set[str] | None = None,
                         folder: str = "", topic: str = "") -> list[dict]:
-    """Unvisited neighbors of the current frontier, one hop out, in any
-    direction and via any relationship type (MENTIONS, NEXT_CHUNK,
-    HAS_CHUNK's reverse, or any typed entity-entity relationship the
-    KG-builder produced) — deliberately not enumerating relationship
-    types so a new type MedGemma introduces is traversable without a
-    code change. Capped at `limit` candidates, matching the hop's
-    config.traversal_max_candidates_per_hop budget.
+    """Unvisited Chunk neighbors of the current frontier — reached either
+    directly (NEXT_CHUNK, or an Entity frontier node's MENTIONS) or in one
+    2-step entity bridge (Chunk)-[:MENTIONS]->(Entity)<-[:MENTIONS]-(Chunk)
+    prioritizing rare/specific shared entities (2 <= degree <= 300) and
+    skipping mega-hubs ('inflammation', 'oestrogen', 'stress', etc.).
 
-    `min_grade`/`weights` no longer exclude a candidate — grade (and a
-    practitioner's own per-document override, vault.get_source_weights())
-    is a trust signal for the Reasoner to weigh when sources conflict,
-    not a gate on which sources are even allowed to reach it (explicit
-    product decision: a lower-graded source should still inform an
-    answer, just be deprioritized against a higher-graded one that says
-    something different). `min_grade` stays as a parameter only because
-    every call site still passes one; grade itself is still returned on
-    each candidate so the caller can present/sort by it.
+    Always returns real Chunk passages rather than bare Entity nodes — found
+    live, 2026-12-02: returning bare Entity nodes consumed hop slots and LLM
+    judge capacity on zero-text labels while forcing a second LLM round-trip
+    just to reach the neighboring document's actual passage.
 
-    `folder`/`topic` is a practitioner-chosen library scope (in_scope()
-    above) — a real hard filter, unrelated to trust: a source outside
-    the chosen folder/tag never reaches the answer by any traversal
-    path, re-applied at this hop for the same reason
-    `accessible_private_ids` is: a source excluded from the seed could
-    otherwise re-enter two hops later via a neighbor edge that only
-    this function checks.
-    """
+    `min_grade`/`weights` are trust signals for final sorting, never gates.
+    `accessible_private_ids` and `folder`/`topic` (`in_scope()`) are hard
+    access/scope filters re-applied at every hop."""
     if not frontier_ids:
         return []
     accessible_private_ids = accessible_private_ids or set()
     with session() as s:
         recs = s.run(
             """
-            UNWIND $frontier_ids AS fid
-            MATCH (n:Chunk|Entity {id: fid})-[r]-(neighbor)
-            WHERE NOT neighbor.id IN $visited_ids AND neighbor.id IS NOT NULL
-            WITH DISTINCT neighbor, type(r) AS via, labels(neighbor) AS labs
-            OPTIONAL MATCH (doc:Document)-[:HAS_CHUNK]->(neighbor)
-            RETURN neighbor.id AS id, labs AS labels, via,
-                   neighbor.name AS name, neighbor.type AS type,
+            CALL () {
+                UNWIND $frontier_ids AS fid
+                MATCH (n:Chunk|Entity {id: fid})-[r]-(neighbor:Chunk)
+                WHERE NOT neighbor.id IN $visited_ids AND neighbor.id IS NOT NULL
+                RETURN neighbor, type(r) AS via
+                LIMIT $limit
+              UNION
+                UNWIND $frontier_ids AS fid
+                MATCH (n:Chunk {id: fid})-[:MENTIONS]->(e:Entity)
+                WITH DISTINCT e, COUNT { (e)--() } AS deg
+                WHERE deg >= 2 AND deg <= 300
+                ORDER BY deg ASC
+                LIMIT 20
+                MATCH (e)<-[:MENTIONS]-(neighbor:Chunk)
+                WHERE NOT neighbor.id IN $visited_ids AND neighbor.id IS NOT NULL
+                RETURN neighbor, 'MENTIONS' AS via
+                LIMIT $limit
+            }
+            WITH DISTINCT neighbor, collect(via)[0] AS via
+            MATCH (doc:Document)-[:HAS_CHUNK]->(neighbor)
+            RETURN neighbor.id AS id, labels(neighbor) AS labels, via,
+                   null AS name, null AS type,
                    neighbor.text AS text, neighbor.chunk_index AS chunk_index,
                    neighbor.page_start AS page_start, neighbor.page_end AS page_end,
                    doc.id AS document_id, doc.title AS document_title, doc.grade AS grade,
@@ -1350,17 +1360,9 @@ def fetch_hop_neighbors(frontier_ids: list[str], visited_ids: set[str],
             frontier_ids=frontier_ids, visited_ids=list(visited_ids), limit=limit,
         )
         candidates = [dict(r) for r in recs]
-    # A private Chunk this practitioner has no grant for is excluded at
-    # every hop, same reasoning the grade check already gets its own
-    # docstring for (specs/v6.9/01) — missing this at even one hop would
-    # make "private" a leak, not a real boundary. Entities pass through
-    # un-filtered here, same as the grade check: an Entity by itself
-    # carries no document to be private about, or to be in scope of.
     return [
         c for c in candidates
-        if "Entity" in c["labels"] or (
-            c.get("grade") is not None
-            and (not c.get("is_private") or c.get("document_id") in accessible_private_ids)
-            and in_scope(c, folder, topic)
-        )
+        if c.get("grade") is not None
+        and (not c.get("is_private") or c.get("document_id") in accessible_private_ids)
+        and in_scope(c, folder, topic)
     ]

@@ -74,5 +74,47 @@ class LlmCheckerMetaCommentaryTests(unittest.TestCase):
         self.assertEqual(verdict["verdict"], "weak")
 
 
+class SurgicalReviseAndRetryTests(unittest.TestCase):
+    def test_revise_unsupported_fast_uses_checker_role_with_no_thinking(self):
+        from app.clients.llm_client import NO_THINKING, Role
+        from app.patient.context import PatientContext
+        from app.reasoning import reasoner
+        from app.retrieval.traversal import TraversalResult
+
+        patient = PatientContext(client_id="c1", name="Test", dob=None, country=None)
+        trav = TraversalResult(
+            accumulated=[_citation("Ferritin is 18 ng/mL.")],
+            path_log=[], depth_reached=0, stopped_reason="general_lookup",
+        )
+        with patch("app.reasoning.reasoner.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_text.return_value = (
+                "Ferritin is 18 ng/mL [1].",
+                {"input_tokens": 20, "output_tokens": 8},
+            )
+            revised = reasoner.revise_unsupported_fast(
+                "Ferritin is 18 ng/mL [1]. Invented claim.",
+                patient, trav, ["Invented claim."],
+            )
+
+        mocked_get_client.assert_called_once_with(Role.CHECKER)
+        call_kwargs = mocked_get_client.return_value.chat_text.call_args.kwargs
+        self.assertEqual(call_kwargs.get("extra_body"), NO_THINKING)
+        self.assertEqual(revised.text, "Ferritin is 18 ng/mL [1].")
+
+    def test_llm_clients_disable_sdk_max_retries(self):
+        """Found live, 2026-12-02: SDK default max_retries=2 multiplied
+        chat_json()'s 2-attempt loop into 6x20s = 123s stalls."""
+        from app.clients.anthropic_client import AnthropicLLMClient
+        from app.clients.llm_client import LLMClient, Role
+
+        with patch("app.clients.llm_client.OpenAI") as mock_openai, \
+                patch("app.clients.anthropic_client.Anthropic") as mock_anthropic:
+            LLMClient(Role.ANSWER_ENGINE)
+            AnthropicLLMClient(Role.ANSWER_ENGINE, "claude-haiku-4-5-20251001")
+
+        self.assertEqual(mock_openai.call_args.kwargs.get("max_retries"), 0)
+        self.assertEqual(mock_anthropic.call_args.kwargs.get("max_retries"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

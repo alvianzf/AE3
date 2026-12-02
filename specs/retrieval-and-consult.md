@@ -46,38 +46,38 @@ the raw question. Every field is stated explicitly even when empty
 distinguish "checked, nothing there" from "wasn't looked at."
 
 A separate function, `load_relevant_documents(patient, practitioner_id,
-query_text)`, mutates `patient.uploaded_documents` in place with the
-client's uploaded-document chunks most relevant to the *current*
-question (embedding + `vault.search_client_documents`, top 8 chunks).
-This is split out from `get_patient_context` because it costs a real
-embedding call and needs to know the question; `get_patient_context`
-alone stays cheap and question-agnostic. It no-ops (leaves
-`uploaded_documents` empty) if the client has no extracted documents or
-the embed call fails — callers already render "none on file" correctly
-from `uploaded_document_names` in that case.
-
-`app/clinical_patterns.py`'s `relevant_patterns_text(question)` is also
-called here, best-effort (wrapped in try/except, empty string on
-failure) — see "Clinical patterns" below.
+query_text, query_embedding=None)`, mutates `patient.uploaded_documents`
+in place with the client's uploaded-document chunks most relevant to the
+*current* question (`vault.search_client_documents`, top 8 chunks). Inside
+`me_consult`'s SSE `stream()`, `raw_question` is embedded **once** via
+`Role.EMBEDDER` and that single vector is shared concurrently across
+`load_relevant_documents`, `clinical_patterns.relevant_patterns_text`, and
+`two_stage_discover`/`seed_search.seed` (`ThreadPoolExecutor`), avoiding
+duplicate pre-stream Embedder calls and letting the SSE response open
+immediately.
 
 ### Session handling and multi-turn continuity
 
-If no `session_id` is given, a new consult session is created
-(`vault.create_session`), seeded with an AI-generated opening briefing
-(`reasoner.generate_consult_intake_summary`, built from the client's
-full history). Starting a session also kicks off
-`_auto_draft_session_documents` as a background task — the same
-auto-draft the explicit "Start session" button triggers (see
-`specs/client-record.md`). Any prior session that has turns but was
-never summarized gets backfilled first (best-effort, per-session, so one
-failure doesn't block the new session).
+If no `session_id` is given on `POST /api/me/consult`, a new consult
+session is created (`vault.create_session`) immediately using the
+instantaneous deterministic summary
+(`reasoner.format_deterministic_consult_summary`), while any unsummarized
+prior sessions and `_auto_draft_session_documents` are scheduled onto
+`BackgroundTasks` so retrieval starts with zero pre-stream LLM blocking.
+(Explicit `POST /api/me/clients/{id}/sessions/init` still generates the
+LLM-authored opening briefing synchronously when starting a session from
+the UI CTA.)
 
-There is no first-class `history` parameter threaded through the
-retrieval/reasoning functions yet — multi-turn continuity is a pragmatic
-stopgap: the last 6 turns of `vault.session_history` plus the session's
-`initial_summary` get folded as a text prefix onto `question` before it
-ever reaches retrieval. This is called out in the code as worth
-threading properly later, not done here.
+Multi-turn continuity is split cleanly by stage:
+- **Retrieval & Checker** receive `raw_question` (the current turn's
+  question only) plus a compact `recent_turns` snippet (last 3 Q&A pairs,
+  answers truncated to 300 chars) passed into `form_search_query()` /
+  `decompose_query()` solely to resolve follow-up pronouns ("her", "that
+  dose", "what else?") into standalone search queries — keeping embeddings
+  sharp and per-hop prompts compact.
+- **Reasoner & Turbo** receive `reasoner_question`, which prefixes the
+  session's `initial_summary` and last 6 full turns onto `raw_question`
+  for full conversational prose continuity.
 
 ### The two retrieval modes
 
@@ -87,73 +87,43 @@ separately below):
 **`deep_research` (the default)** — two-stage graph traversal:
 
 1. **Stage 1 — `two_stage_discover()`** (`app/retrieval/traversal.py`):
-   a deliberately wide, per-document-capped seed
-   (`seed_search.seed()` with `top_k=cfg.traversal_seed_top_k_broad`,
-   `max_chunks_per_document=cfg.seed_max_chunks_per_document`), then one
-   *unjudged* structural 1-hop fetch from that frontier
-   (`store.fetch_hop_neighbors`, no LLM call), then one batched relevance
-   judgment over that 1-hop pool, then another per-document cap. This
-   stage exists specifically to fix low cross-document recall: the old
-   single-stage design seeded narrowly and judged every hop immediately,
-   which compounded into narrowing onto 1-2 documents well before
-   traversal was done. Reported to the frontend under the agent name
-   `discover`, not `seed_search`, because it's materially richer than a
-   plain seed.
+   a wide, per-document-capped seed (`seed_search.seed()` with
+   `top_k=cfg.traversal_seed_top_k_broad`,
+   `max_chunks_per_document=cfg.seed_max_chunks_per_document`, running its
+   two vector queries and one fulltext query concurrently via
+   `ThreadPoolExecutor(max_workers=3)`), followed by one structural 1-hop
+   chunk expansion (`store.fetch_hop_neighbors`, up to
+   `cfg.traversal_stage1_hop_limit` chunks), then **one unified batched
+   relevance judgment** (`judge_fn`) over the combined unique seed + 1-hop
+   Chunk pool, followed by a per-document diversity cap. Sets
+   `SeedResult.seeds_judged = True` and records `visited_ids` +
+   `pre_path_log` (`hop=0`) so Stage 2 starts directly at Hop 1 without
+   re-judging Stage 1's frontier. Reported under the agent name `discover`.
 
-   `seed_search.seed()` itself (shared by both deep_research and
-   general_lookup) embeds **both** the LLM-formed `search_query` and the
-   practitioner's raw `question` text, batched into one
-   `Role.EMBEDDER.embed()` call, then runs `store.seed_chunks_by_vector()`
-   against both embeddings and merges with the existing fulltext hits
-   (dedup by chunk id) — same "search a second angle before giving up"
-   fix as general_lookup's, below.
+2. **Stage 2 — `GraphTraversalRetriever.retrieve_streaming()`**: iterative
+   hop-by-hop traversal starting from Stage 1's already-judged diverse
+   frontier, budgeted for `cfg.traversal_stage2_max_depth` (default 2)
+   additional hops. (Direct single-stage callers passing `seeds_judged=False`
+   still run a `hop=0` seed judgment before Hop 1, falling back to the
+   unfiltered seed set if every seed is judged irrelevant.)
 
-2. **Stage 2 — `GraphTraversalRetriever.retrieve_streaming()`**: the
-   original hop-by-hop traversal, just starting from stage 1's diverse
-   frontier and budgeted for fewer additional hops
-   (`cfg.traversal_stage2_max_depth`).
+   **Compact integer-index relevance judging (`RELEVANCE_SCHEMA`).**
+   `llm_judge_relevance()` numbers candidates `[0]..[N-1]` in the prompt
+   and asks `Role.ANSWER_ENGINE` (`max_tokens=2_048`, `NO_THINKING`) for
+   `{"relevant_indices": [int, ...]}` — returning only the 0-based integer
+   indices of relevant candidates (~10-20 output tokens instead of echoing
+   dozens of full UUID strings, eliminating both output-token latency and
+   UUID copy/mangling drops).
 
-   **The seed frontier is judged before the loop starts, not trusted
-   outright.** Found live, 2026-11-30 (the same gap `general_lookup.
-   rerank()` was added for): seed chunks/entities come straight from
-   `seed_search.seed()`/`two_stage_discover()` — vector + keyword
-   similarity, which can surface something that merely shares
-   vocabulary with the question. Every later hop's *new* candidates
-   already got judged by `judge_fn` before joining the frontier — the
-   seeds themselves never did, despite anchoring every hop that follows
-   (a bad seed doesn't just pollute the answer, it burns whole hops
-   exploring from an irrelevant starting point). Now judged exactly like
-   a hop-0 candidate set (`judge_fn(question, patient, [], seed_candidates)`,
-   "accumulated so far" empty since nothing's gathered yet), logged into
-   `path_log` at `hop=0`. A single-shot call with no recovery hop — if
-   it would start the whole traversal with zero seeds, falls back to the
-   unfiltered seed set rather than trusting one unrecoverable verdict to
-   produce an empty answer. `two_stage_discover()`'s own broad seed
-   (step 1, below) is still "unconditionally trusted" at that stage, by
-   design — but it flows through this same judging the moment it enters
-   `retrieve_streaming()`, so the gap is closed at the one choke point
-   both seeding paths pass through, not patched separately in each.
-
-   **That one Cypher call (`store.fetch_hop_neighbors()`) was a full
-   graph scan, not an index lookup.** Found live, 2026-11-30, profiling
-   this query directly on production: `MATCH (n {id: fid})-[r]-(neighbor)`
-   has no label on `n` — Chunk, Entity, and Document all have a `UNIQUE`
-   constraint (hence an index) on `.id`, but Neo4j's planner can't use a
-   per-label index for an unlabeled pattern, so it fell back to
-   `AllNodesScan`: 388,115 db hits (the *entire* graph) per frontier id,
-   confirmed via `PROFILE`. Labeling it `MATCH (n:Chunk|Entity {id: fid})`
-   — the only two labels a frontier id is ever drawn from (seed_chunk_ids/
-   seed_entity_ids, or this same function's own prior results) — let the
-   planner use `NodeUniqueIndexSeek` instead: 15 db hits for the same
-   query, same result cardinality (confirmed identical row counts before
-   and after). Measured live: ~200ms-1.1s warm per hop call dropped to
-   ~4-7ms — a hop that used to cost more than the LLM judgment call
-   itself now costs a rounding error next to it. This was the actual
-   bottleneck in deep_research, not pgvector (which the audit above
-   found was already fine) — Neo4j has no "small corpus" excuse the way
-   an un-indexed vector scan does; an unlabeled match scans the whole
-   graph regardless of size, and gets *worse*, not better, as the
-   library grows.
+   **Indexed 2-step entity-bridged chunk hops (`store.fetch_hop_neighbors()`).**
+   Frontier lookups use labeled `MATCH (n:Chunk|Entity {id: fid})`
+   (`NodeUniqueIndexSeek`, ~4-15ms) and expand directly to unvisited
+   `:Chunk` passages — both adjacent chunks (`NEXT_CHUNK`) and 2-step
+   entity-bridged chunks `(n:Chunk)-[:MENTIONS]->(e:Entity)<-[:MENTIONS]-(neighbor:Chunk)`
+   filtered to specific shared entities (`2 <= COUNT { (e)--() } <= 300`,
+   ordered by ascending degree so rare clinical concepts bridge first and
+   platform-wide mega-hubs like `inflammation` or `oestrogen` are skipped).
+   Always returns real `:Chunk` passages rather than bare `:Entity` labels.
 
    Each hop: fetch unvisited
    neighbors of the current frontier (one Cypher call), batch them into
@@ -276,21 +246,16 @@ record (previously computed by `pgvector_store.search()` and silently
 discarded).
 
 **Reranked before that cap, not after.** `general_lookup.rerank()` — one
-batched `Role.ANSWER_ENGINE` `chat_json` call judging every merged
-candidate's actual relevance to the question at once, the same pattern
-and role `traversal.py`'s `llm_judge_relevance()` already uses for
-per-hop pruning in deep_research. Found live, 2026-11-30: `score`
-(cosine similarity) and fulltext rank both measure *surface*
-similarity, not whether a passage actually answers the question for
-this patient — a passage can share vocabulary with the question while
-being about something else entirely. Candidates judged not relevant are
-dropped before the per-document cap runs, so a document's cap-worth of
-slots is spent on passages actually judged relevant, not just whichever
-ranked highest on raw similarity. A single-shot call with no recovery
-hop (unlike deep_research's iterative pruning across hops) — if it
-would drop every candidate (a wrong or over-strict verdict, or the call
-failing outright), `lookup()` falls back to the unfiltered pool rather
-than trusting one unrecoverable judgment to empty the whole result.
+batched `Role.ANSWER_ENGINE` `chat_json` call (`RERANK_SCHEMA`,
+`max_tokens=2_048`, `NO_THINKING`) numbering candidates `[0]..[N-1]` and
+returning `{"relevant_indices": [int, ...]}` for passages that actually
+help answer the question for this patient (the same compact integer-index
+pattern `traversal.py`'s `llm_judge_relevance()` uses). Candidates judged
+not relevant are dropped before the per-document cap runs, so a document's
+cap-worth of slots is spent on passages actually judged relevant, not just
+whichever ranked highest on raw similarity. If reranking drops every
+candidate (or fails), `lookup()` falls back to the unfiltered pool rather
+than emptying the result.
 
 Skipped entirely — no LLM call at all — when there's at most one
 candidate in the merged pool. Not a "pool is small enough" heuristic
@@ -477,16 +442,17 @@ hint) defaults to non-meta and still fails closed.
 
 In the normal (non-turbo) flow (`main.py`'s `me_consult` stream): if the
 verdict is `"weak"` (any unsupported sentences), there is **one bounded
-retry** — `reasoner.answer()` is called again with the unsupported
-sentences listed, instructed to either tie each to real context or drop
-it, then `llm_checker.check()` runs again on the revision. If the retry
-produces a `"pass"` or strictly fewer unsupported sentences, the revised
-text/verdict replace the original. Whatever is still unsupported after
-that (one retry max, never more) is **stripped** from the final answer
-text via `_strip_unsupported()` — a plain substring removal of the exact
-flagged sentences, followed by whitespace/blank-line cleanup. The
-unsupported claim never ships in the answer alongside a warning; it's
-cut.
+surgical revision** — `reasoner.revise_unsupported_fast()` runs on
+`Role.CHECKER` (`NO_THINKING`, `max_tokens=4_096`) to ground or remove
+*only* the flagged sentences while keeping every already-supported
+sentence verbatim (rather than re-running a full `Role.REASONER`
+chain-of-thought pass from scratch), followed by `llm_checker.check()` on
+the revision. If the revision produces a `"pass"` or strictly fewer
+unsupported sentences, the revised text/verdict replace the original.
+Whatever is still unsupported after that (or if the surgical revision
+raises) is **stripped** from the final answer text via
+`_strip_unsupported()`. The unsupported claim never ships in the answer
+alongside a warning; it's cut.
 
 ### Turbo mode
 

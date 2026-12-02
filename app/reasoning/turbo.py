@@ -107,10 +107,12 @@ def draft_answer_streaming(question: str, patient: PatientContext, titles: list[
     # benefits from it. On Nebius this is currently a no-op (REASONER_MODEL
     # defaults to a non-thinking Instruct checkpoint) but stays correct.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-            TURBO_DRAFT_SYSTEM, prompt, max_tokens=100_000):
+            TURBO_DRAFT_SYSTEM, prompt, max_tokens=20_000):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
+        elif kind == "thinking":
+            continue
         else:
             usage = payload
     yield "done", ("".join(parts), usage)

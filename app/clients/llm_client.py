@@ -155,7 +155,12 @@ class LLMClient:
         self.role = role
         self._rc = _role_config(role)
         self.model = self._rc.model
-        self._client = OpenAI(base_url=self._rc.base_url, api_key=self._rc.api_key)
+        # max_retries=0: OpenAI's default is 2 (3 attempts per call), which
+        # silently multiplied chat_json()'s own 2-attempt loop into 6x the
+        # per-call timeout — turning a 20s _FAST_TIMEOUT_SECONDS ceiling into
+        # a 123s stall per hop (found live, 2026-12-02). Retry policy lives
+        # explicitly in chat_json() below, never hidden inside the SDK.
+        self._client = OpenAI(base_url=self._rc.base_url, api_key=self._rc.api_key, max_retries=0)
 
     @staticmethod
     def _check_budget() -> None:

@@ -156,26 +156,21 @@ def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext 
     )
 
 
-def load_relevant_documents(patient: PatientContext, practitioner_id: str, query_text: str) -> None:
+def load_relevant_documents(patient: PatientContext, practitioner_id: str, query_text: str,
+                            query_embedding: list[float] | None = None) -> None:
     """Mutates patient.uploaded_documents in place with the chunks most
-    relevant to `query_text` (the practitioner's actual consult question,
-    or — for document drafting, which has no single "question" — the
-    instruction/kind given there). Separate from get_patient_context()
-    because it needs an embedding call (a real request, not free) and a
-    query to embed against; get_patient_context() alone is cheap and
-    callable without knowing yet what's being asked. A no-op (leaves
-    uploaded_documents empty) if the client has no uploaded documents at
-    all or the embed call itself fails — callers already render "none on
-    file" correctly from uploaded_document_names in that case, so this
-    degrades to the pre-retrieval behavior rather than erroring the
-    whole consult."""
+    relevant to `query_text`. Accepts an optional pre-computed
+    `query_embedding` so `me_consult` can embed `body.question` once and
+    share it across client-document search, clinical-pattern lookup, and
+    library seed search instead of placing three identical Embedder calls."""
     if not patient.uploaded_document_names:
         return
-    from ..clients.llm_client import Role, get_client
-    try:
-        [query_embedding] = get_client(Role.EMBEDDER).embed([query_text])
-    except Exception:
-        return
+    if query_embedding is None:
+        from ..clients.llm_client import Role, get_client
+        try:
+            [query_embedding] = get_client(Role.EMBEDDER).embed([query_text])
+        except Exception:
+            return
     hits = vault.search_client_documents(
         practitioner_id, patient.client_id, query_embedding, top_k=_RELEVANT_CHUNK_COUNT)
     patient.uploaded_documents = [{"name": h["file_name"], "text": h["text"]} for h in hits]

@@ -31,35 +31,31 @@ cfg = get_config()
 RELEVANCE_SCHEMA = {
     "type": "object",
     "properties": {
-        "judgments": {
+        "relevant_indices": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "The candidate's id, verbatim."},
-                    "relevant": {"type": "boolean"},
-                },
-                "required": ["id", "relevant"],
-                "additionalProperties": False,
-            },
+            "items": {"type": "integer"},
+            "description": (
+                "0-based [N] integer indices of the candidates that genuinely "
+                "help answer the question for this patient. Empty list if none are relevant."
+            ),
         },
     },
-    "required": ["judgments"],
+    "required": ["relevant_indices"],
     "additionalProperties": False,
 }
 
 RELEVANCE_SYSTEM = (
-    "You judge whether newly-discovered graph nodes are still relevant to a "
+    "You judge whether newly-discovered passages/nodes are relevant to a "
     "clinical question, for this specific patient, given what's already been "
     "gathered.\n\n"
-    "A node is relevant if it would help answer the question for this patient — "
-    "including a node that matters *because of* this patient's specific "
+    "A candidate is relevant if it would help answer the question for this patient — "
+    "including one that matters *because of* this patient's specific "
     "conditions/medications/labs, even if it wouldn't matter for a different "
-    "patient (a drug-interaction question needs you to say 'relevant' to a node "
+    "patient (a drug-interaction question needs you to include a passage "
     "about an interaction with something this patient is already taking, even "
     "if the question itself never named that medication).\n\n"
-    "Judge every candidate independently and return one judgment per candidate "
-    "id, in the same ids you were given."
+    "Candidates are numbered [0], [1], ... Return `relevant_indices` containing "
+    "ONLY the integer indices of the relevant candidates (empty list if none)."
 )
 
 
@@ -88,22 +84,20 @@ def llm_judge_relevance(question: str, patient: PatientContext,
                         ) -> tuple[list[dict], dict]:
     """Default judge_fn: one batched Role.ANSWER_ENGINE call per hop.
 
-    Returns (judgments, usage). `judgments` is aligned to `candidates`
-    (same order, same length) — GraphTraversalRetriever.retrieve()
-    depends on that alignment, not on matching the returned `id` back up
-    (a model dropping/reordering an id would otherwise silently desync
-    accumulated state from what was actually judged). `usage` is real
-    per-hop token spend — every hop makes a real Nebius call, and that
-    cost needs to reach the practitioner-facing total, not just the
-    single final Reasoner call.
+    Found live, 2026-12-02: asking the model to echo every candidate's full
+    UUID string in `{id, relevant}` objects generated ~1,500+ output tokens
+    for 38-40 candidates (23-31s -> hitting the 20s timeout) AND caused
+    29/29 candidates to drop when the 30B model mangled UUID characters.
+    Numbering candidates [0]..[N-1] and returning only `relevant_indices`
+    shrinks output to ~10-20 tokens (<1s) and makes ID mismatches impossible.
     """
     if not candidates:
         return [], dict(_ZERO_USAGE)
     accumulated_text = "\n".join(
-        f"- {_candidate_label(a)}" for a in accumulated[-30:]  # bounded, not the whole history verbatim
+        f"- {_candidate_label(a)}" for a in accumulated[-20:]
     ) or "(nothing gathered yet)"
     candidates_text = "\n".join(
-        f"{c['id']}: {_candidate_label(c)}" for c in candidates
+        f"[{i}] {_candidate_label(c)}" for i, c in enumerate(candidates)
     )
     prompt = (
         f"Client context:\n{patient.as_query_text()}\n\n"
@@ -113,24 +107,17 @@ def llm_judge_relevance(question: str, patient: PatientContext,
     )
     try:
         result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
-            RELEVANCE_SYSTEM, prompt, RELEVANCE_SCHEMA, max_tokens=100_000, extra_body=NO_THINKING)
+            RELEVANCE_SYSTEM, prompt, RELEVANCE_SCHEMA, max_tokens=2_048, extra_body=NO_THINKING)
     except Exception as exc:
-        # Same "not relevant, no reason given" default the per-candidate
-        # fallback below already uses, extended to a total call failure
-        # (e.g. a timeout on a slow draw from Nebius's shared endpoint) —
-        # found live, 2026-12-02: that failure mode had no try/except at
-        # all, so it crashed the whole traversal instead of just this hop.
         logging.warning("hop relevance judging failed, treating this hop's candidates as not relevant: %s", exc)
-        return [{"relevant": False, "reason": f"judging failed: {exc}"} for _ in candidates], dict(_ZERO_USAGE)
-    by_id = {j["id"]: j for j in result["judgments"]}
-    # A model that drops an id from its response is treated as "not
-    # relevant, no reason given" rather than crashing the hop — a partial
-    # judgment failure shouldn't take down the whole traversal, but it's
-    # logged in the returned reason so it's visible in the path log, not
-    # silently indistinguishable from a real negative judgment.
+        return [{"id": c["id"], "relevant": False, "reason": f"judging failed: {exc}"} for c in candidates], dict(_ZERO_USAGE)
+    relevant_set = {
+        idx for idx in (result.get("relevant_indices") or [])
+        if isinstance(idx, int) and 0 <= idx < len(candidates)
+    }
     judgments = [
-        by_id.get(c["id"], {"relevant": False, "reason": "no judgment returned by model"})
-        for c in candidates
+        {"id": c["id"], "relevant": i in relevant_set, "reason": ""}
+        for i, c in enumerate(candidates)
     ]
     return judgments, usage
 
@@ -245,43 +232,32 @@ class GraphTraversalRetriever:
         report real progress ("hop 3 of 5, judged 18 candidates") instead.
         """
         frontier = list(dict.fromkeys([*seed_result.seed_chunk_ids, *seed_result.seed_entity_ids]))
-        visited: set[str] = set(frontier)
-        path_log: list[HopLogEntry] = []
+        visited: set[str] = set(seed_result.visited_ids or frontier)
+        path_log: list[HopLogEntry] = list(seed_result.pre_path_log)
         total_usage = dict(_ZERO_USAGE)
 
-        # Found live, 2026-11-30 (same gap general_lookup.rerank() was
-        # added for): seed chunks/entities come straight from
-        # seed_search.seed() — vector + keyword similarity, the same
-        # surface-similarity mechanism that can surface something that
-        # merely shares vocabulary with the question. Every later hop's
-        # NEW candidates get judged by judge_fn before joining the
-        # frontier/accumulated — the seeds themselves never did, despite
-        # being what every hop then expands from: a bad seed doesn't
-        # just pollute the answer, it burns whole hops exploring from an
-        # irrelevant starting point. Judged here exactly like a hop-0
-        # candidate set (nothing gathered yet, so `accumulated` passed
-        # to judge_fn is empty) — same judge_fn, no new machinery.
-        seed_candidates = [seed_result.seed_records[fid] for fid in frontier]
-        seed_judgments, seed_usage = self.judge_fn(question, patient, [], seed_candidates)
-        total_usage["input_tokens"] += seed_usage.get("input_tokens", 0)
-        total_usage["output_tokens"] += seed_usage.get("output_tokens", 0)
-        relevant_seed_ids = [
-            cand["id"] for cand, verdict in zip(seed_candidates, seed_judgments)
-            if verdict.get("relevant")
-        ]
-        for cand, verdict in zip(seed_candidates, seed_judgments):
-            path_log.append(HopLogEntry(
-                hop=0, candidate_id=cand["id"], candidate_label=_candidate_label(cand),
-                relevant=bool(verdict.get("relevant")), reason=verdict.get("reason", ""),
-            ))
-        # A single-shot judgment with no recovery hop (same reasoning as
-        # general_lookup.rerank()'s fallback) — if it would start the
-        # whole traversal with zero seeds, fall back to the unfiltered
-        # seed set rather than trusting one unrecoverable verdict to
-        # produce an empty answer outright.
-        if relevant_seed_ids:
-            frontier = relevant_seed_ids
-        visited = set(frontier)
+        # Single-stage callers pass raw, unjudged seeds (`seeds_judged=False`),
+        # so hop 0 judges them before expanding. Two-stage callers
+        # (`two_stage_discover()`, `seeds_judged=True`) already judged the
+        # combined seed + 1-hop discovery pool in Stage 1 — skipping the
+        # duplicate Hop-0 call avoids re-judging the exact same frontier.
+        if not seed_result.seeds_judged and frontier:
+            seed_candidates = [seed_result.seed_records[fid] for fid in frontier]
+            seed_judgments, seed_usage = self.judge_fn(question, patient, [], seed_candidates)
+            total_usage["input_tokens"] += seed_usage.get("input_tokens", 0)
+            total_usage["output_tokens"] += seed_usage.get("output_tokens", 0)
+            relevant_seed_ids = [
+                cand["id"] for cand, verdict in zip(seed_candidates, seed_judgments)
+                if verdict.get("relevant")
+            ]
+            for cand, verdict in zip(seed_candidates, seed_judgments):
+                path_log.append(HopLogEntry(
+                    hop=0, candidate_id=cand["id"], candidate_label=_candidate_label(cand),
+                    relevant=bool(verdict.get("relevant")), reason=verdict.get("reason", ""),
+                ))
+            if relevant_seed_ids:
+                frontier = relevant_seed_ids
+            visited.update(frontier)
         accumulated: dict[str, dict] = {fid: seed_result.seed_records[fid] for fid in frontier}
 
         depth = 0
@@ -362,32 +338,19 @@ def two_stage_discover(
     accessible_private_ids: set[str] | None = None,
     folder: str = "", topic: str = "",
     judge_fn: JudgeFn | None = None,
+    raw_embedding: list[float] | None = None,
+    recent_turns: str = "",
 ) -> SeedResult:
-    """Stage 1 of two-stage retrieval: breadth-first discovery, before any
-    of GraphTraversalRetriever's existing per-hop pruning (stage 2,
-    unchanged) ever runs. Fixes low cross-document recall found live in
-    the old single-stage design — seeding had no document cap, and the
-    old default of judging relevance immediately every hop, capped at 5
-    raw candidates total per hop, compounded into narrowing onto 1-2
-    documents well before traversal was done.
+    """Stage 1 of two-stage retrieval: breadth-first discovery + one unified
+    relevance judgment over both the initial broad seed chunks and their
+    1-hop entity-bridged neighbor chunks.
 
-    1. A deliberately wider, document-capped seed
-       (cfg.traversal_seed_top_k_broad / cfg.seed_max_chunks_per_document)
-       — unconditionally trusted as the starting frontier, same as the
-       single-stage design already trusts its own (narrower) seed.
-    2. One structural, *un-judged* 1-hop fetch from that frontier
-       (cfg.traversal_stage1_hop_limit) — no LLM call yet, pure graph
-       lookup, deliberately wide.
-    3. One batched relevance judgment over that 1-hop pool (reusing the
-       same judge stage 2 uses) to decide which of it is actually worth
-       carrying forward — then document-capped again, so this step buys
-       *document coverage* in the stage 2 starting frontier, not just
-       more chunks from whichever document the 1-hop happened to favor.
-
-    Returns a SeedResult shaped exactly like seed_search.seed()'s own, so
-    the existing GraphTraversalRetriever.retrieve_streaming() can consume
-    it completely unchanged as stage 2's starting point — this function
-    only replaces *how the frontier gets picked*, not what consumes it.
+    Found live, 2026-12-02: Stage 1 previously judged the 1-hop neighbor pool
+    and then handed the combined seed+neighbor set to `retrieve_streaming()`,
+    which immediately re-judged the ENTIRE set a second time at Hop 0. Now
+    judges the combined unique candidate pool once here, records the hop-0
+    `pre_path_log` and full `visited_ids` (so pruned Stage 1 candidates aren't
+    re-fetched on Hop 1), and sets `seeds_judged=True`.
     """
     weights = weights or {}
     accessible_private_ids = accessible_private_ids or set()
@@ -398,11 +361,12 @@ def two_stage_discover(
         question, patient, min_grade, top_k=cfg.traversal_seed_top_k_broad,
         weights=weights, accessible_private_ids=accessible_private_ids,
         folder=folder, topic=topic, max_chunks_per_document=cfg.seed_max_chunks_per_document,
+        raw_embedding=raw_embedding, recent_turns=recent_turns,
     )
     total_usage["input_tokens"] += broad_seed.usage.get("input_tokens", 0)
     total_usage["output_tokens"] += broad_seed.usage.get("output_tokens", 0)
 
-    frontier_ids = list(dict.fromkeys([*broad_seed.seed_chunk_ids, *broad_seed.seed_entity_ids]))
+    frontier_ids = list(broad_seed.seed_chunk_ids)
     visited_ids = set(frontier_ids)
     raw_neighbors = store.fetch_hop_neighbors(
         frontier_ids, visited_ids, min_grade, cfg.traversal_stage1_hop_limit,
@@ -410,40 +374,55 @@ def two_stage_discover(
         folder=folder, topic=topic,
     )
 
-    seed_values = list(broad_seed.seed_records.values())
-    judgments, judge_usage = judge_fn(question, patient, seed_values, raw_neighbors)
+    combined_by_id: dict[str, dict] = {}
+    for cid in broad_seed.seed_chunk_ids:
+        rec = broad_seed.seed_records.get(cid)
+        if rec and store.is_chunk(rec):
+            combined_by_id[cid] = rec
+    for cand in raw_neighbors:
+        if store.is_chunk(cand):
+            combined_by_id.setdefault(cand["id"], cand)
+        visited_ids.add(cand["id"])
+
+    combined_candidates = list(combined_by_id.values())
+    judgments, judge_usage = judge_fn(question, patient, [], combined_candidates)
     total_usage["input_tokens"] += judge_usage.get("input_tokens", 0)
     total_usage["output_tokens"] += judge_usage.get("output_tokens", 0)
 
-    relevant_neighbors = [
-        cand for cand, verdict in zip(raw_neighbors, judgments) if verdict.get("relevant")
+    pre_path_log = [
+        HopLogEntry(
+            hop=0, candidate_id=cand["id"], candidate_label=_candidate_label(cand),
+            relevant=bool(verdict.get("relevant")), reason=verdict.get("reason", ""),
+        )
+        for cand, verdict in zip(combined_candidates, judgments)
     ]
-    # Same per-document cap as the broad seed itself, same reasoning:
-    # judged-relevant is necessary but not sufficient for diversity — a
-    # single richly-connected document could otherwise supply most of
-    # the "relevant" 1-hop pool on its own.
+    relevant_pool = [
+        cand for cand, verdict in zip(combined_candidates, judgments) if verdict.get("relevant")
+    ]
+    # Single-shot fallback: if judging dropped everything (e.g. a timeout or
+    # overly strict call), fall back to the broad_seed chunks rather than
+    # starting Stage 2 empty.
+    if not relevant_pool:
+        relevant_pool = [broad_seed.seed_records[cid] for cid in broad_seed.seed_chunk_ids
+                         if cid in broad_seed.seed_records]
+
     per_doc_count: dict[str, int] = {}
-    diverse_neighbors = []
-    for cand in relevant_neighbors:
-        if "Entity" in cand.get("labels", []):
-            diverse_neighbors.append(cand)
-            continue
+    diverse_records: dict[str, dict] = {}
+    for cand in relevant_pool:
         doc_id = cand.get("document_id")
         if per_doc_count.get(doc_id, 0) >= cfg.seed_max_chunks_per_document:
             continue
         per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
-        diverse_neighbors.append(cand)
+        diverse_records[cand["id"]] = cand
 
-    records = dict(broad_seed.seed_records)
-    for cand in diverse_neighbors:
-        records.setdefault(cand["id"], cand)
-    chunk_ids = [rid for rid, r in records.items() if store.is_chunk(r)]
-    entity_ids = [rid for rid, r in records.items() if not store.is_chunk(r)]
-
+    chunk_ids = list(diverse_records.keys())
     return SeedResult(
         search_query=broad_seed.search_query,
         seed_chunk_ids=chunk_ids,
-        seed_entity_ids=entity_ids,
-        seed_records=records,
+        seed_entity_ids=[],
+        seed_records=diverse_records,
         usage=total_usage,
+        seeds_judged=True,
+        visited_ids=visited_ids,
+        pre_path_log=pre_path_log,
     )
