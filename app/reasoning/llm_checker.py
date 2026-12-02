@@ -162,19 +162,25 @@ def _sentences(text: str) -> list[str]:
 # that was wrongly coming back "unsupported." 3000 chars comfortably
 # covers essentially every real chunk seen so far; 10 citations at that
 # size is still a modest prompt for a single chat_json call.
-_MAX_EVIDENCE_CHARS = 3000
+_MAX_EVIDENCE_CHARS = 2000
+_MAX_PATIENT_CONTEXT_CHARS = 12_000
+_CITE_REF_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
-# patient_context_text is one block covering the whole patient (labs,
-# conditions, and now any uploaded documents — app/patient/context.py),
-# not a single retrieved chunk — the 700-char citation-chunk budget above
-# cut it off before ever reaching an uploaded document's content (found
-# live: a real 20K-char lab panel the reasoner correctly used got checked
-# against only the first 700 chars of patient context, which never even
-# reached the "Uploaded documents" section appended at the end of
-# as_query_text() — every lab-grounded sentence was marked unsupported
-# and stripped from the final answer). Large enough to actually cover a
-# real uploaded lab panel, not just the context block's opening lines.
-_MAX_PATIENT_CONTEXT_CHARS = 20_000
+
+def _cited_citations(text: str, citations: list[dict]) -> list[dict]:
+    """Keep only the citations actually referenced by [N] in `text` when
+    [N] markers are present, avoiding feeding 20-40 uncited chunks into
+    the Checker prompt. When no [N] markers appear (e.g. Turbo mode),
+    keep all citations so verification still sees the full evidence pool."""
+    if not citations:
+        return []
+    cited_indices = {
+        int(n) - 1
+        for group in _CITE_REF_RE.findall(text)
+        for n in re.findall(r"\d+", group)
+    }
+    filtered = [citations[i] for i in sorted(cited_indices) if 0 <= i < len(citations)]
+    return filtered if filtered else citations
 
 
 def _node_text(node: dict) -> str:
@@ -203,7 +209,10 @@ def check(question: str, reasoned: ReasonedAnswer, patient_context_text: str) ->
     if not sentences:
         return {"verdict": "pass", "unsupported": [], "note": "Nothing to check.", "usage": dict(_ZERO_USAGE)}
 
-    evidence_texts = [_node_text(n) for n in reasoned.citations] + [patient_context_text[:_MAX_PATIENT_CONTEXT_CHARS]]
+    relevant_citations = _cited_citations(reasoned.text, reasoned.citations)
+    evidence_texts = [_node_text(n) for n in relevant_citations]
+    if patient_context_text:
+        evidence_texts.append(patient_context_text[:_MAX_PATIENT_CONTEXT_CHARS])
     evidence_block = "\n".join(f"[E{i}] {t}" for i, t in enumerate(evidence_texts))
     sentence_block = "\n".join(f"[{i}] {s}" for i, s in enumerate(sentences))
     prompt = f"Evidence:\n{evidence_block}\n\nAnswer sentences to check:\n{sentence_block}"

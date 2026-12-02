@@ -1,5 +1,35 @@
 # Specs changelog
 
+## 2026-12-02 — Fix 3.5–5.8 minute Reasoner stalls, compact Reasoner/Checker context, and add wall-clock stream cap
+
+Live VPS telemetry after the retrieval/pre-filter fixes showed retrieval
+down to `2.5s–15.9s`, while `Role.REASONER` (`moonshotai/Kimi-K3`) alone
+consumed `212s–345.8s` (81%–88% of total consult time, emitting up to
+`14,995` output/thinking tokens at ~43 tok/s) because `OpenAI`'s
+`timeout=90.0` only guards idle socket reads, not total stream duration.
+
+- **Switched `REASONER_MODEL` to `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast`**
+  (benchmarked live on VPS at `0.93s` total, `0.39s` TTFT with streaming
+  `reasoning_content`, vs `212s–345s` on `Kimi-K3`), and added pricing
+  for `DeepSeek-V4.1-Flash-1017-fast` and `DeepSeek-V4-Pro-0813` to
+  `app/nebius_budget.py`.
+- **Added total wall-clock stream deadline (`_STREAM_MAX_SECONDS = 90.0`)
+  and capped Reasoner `max_tokens` at `8_192`** (`app/clients/llm_client.py`,
+  `app/reasoning/reasoner.py`) so a slow-dripping stream cannot run past
+  90s undetected.
+- **Compacted Reasoner and Checker context** (`app/main.py`,
+  `app/patient/context.py`, `app/reasoning/llm_checker.py`):
+  - `patient.context` caps `questionnaire_summary` at 2,500 chars.
+  - `me_consult` and `me_library_chat` keep the last 2 turns verbatim,
+    compact older turns (`[:-2]`) to 1-line summaries, and trim
+    `initial_summary` in `context_prefix` to 2,500 chars.
+  - `llm_checker.check()` (`_cited_citations()`) passes only the `[N]`
+    citations actually referenced in `reasoned.text` (falling back to all
+    citations when no `[N]` markers exist, e.g. Turbo mode) with
+    2,000-char chunk / 12,000-char patient-context limits.
+
+Touches `architecture.md` and `retrieval-and-consult.md`.
+
 ## 2026-12-02 — Stream document drafting, fixing the silent proxy-timeout hang
 
 Reported live: Practitioner Note / Client Report drafting "doesn't

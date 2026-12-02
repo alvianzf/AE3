@@ -3519,21 +3519,28 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     weights = vault.get_source_weights(practitioner_id)
     accessible_private = core_store.get_accessible_document_ids(practitioner_id)
 
-    # Full multi-turn transcript goes ONLY to the final Reasoner/Turbo prompt
-    # for conversational continuity. Retrieval and Checker get `raw_question`
-    # plus a compact `recent_turns` snippet (last 3 turns, truncated) for
-    # resolving follow-up pronouns — found live, 2026-12-02: pasting 6 full
-    # turns + the opening briefing onto `question` everywhere bloated every
-    # hop call to 80k-166k input tokens per consult and diluted embeddings.
-    history_block = "\n\n".join(
-        f"Practitioner asked: {t['question']}\nYou answered: {t['answer']}" for t in history
-    )
+    # Full prose continuity for the Reasoner: keep the last 2 turns verbatim
+    # and compact older turns (history[:-2]) + initial_summary so long
+    # sessions don't re-send thousands of redundant tokens on every turn.
+    # Retrieval and Checker get `raw_question` plus a compact `recent_turns`
+    # snippet for pronoun resolution.
+    older_turns = history[:-2]
+    recent_verbatim = history[-2:]
+    history_parts = [
+        f"Earlier Q: {t['question']} -> A: {(t['answer'] or '')[:220]}"
+        for t in older_turns
+    ] + [
+        f"Practitioner asked: {t['question']}\nYou answered: {t['answer']}"
+        for t in recent_verbatim
+    ]
+    history_block = "\n\n".join(history_parts)
     recent_turns = "\n".join(
         f"Q: {t['question']} -> A: {(t['answer'] or '')[:300]}" for t in history[-3:]
     )
     prior_parts = []
     if initial_summary:
-        prior_parts.append(f"Consultation Opening AI Briefing:\n{initial_summary}")
+        trimmed_summary = initial_summary[:2500].rstrip() + ("…" if len(initial_summary) > 2500 else "")
+        prior_parts.append(f"Consultation Opening AI Briefing:\n{trimmed_summary}")
     if history_block:
         prior_parts.append(f"Earlier in this consultation:\n{history_block}")
     context_prefix = "\n\n".join(prior_parts)
@@ -3930,9 +3937,14 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
     # the last few so an old research thread doesn't balloon every prompt.
     raw_question = body.question.strip()
     prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6)
-    history_block = "\n\n".join(
-        f"Practitioner asked: {t['question']}\nYou answered: {t['answer']}" for t in prior_turns
-    )
+    history_parts = [
+        f"Earlier Q: {t['question']} -> A: {(t['answer'] or '')[:220]}"
+        for t in prior_turns[:-2]
+    ] + [
+        f"Practitioner asked: {t['question']}\nYou answered: {t['answer']}"
+        for t in prior_turns[-2:]
+    ]
+    history_block = "\n\n".join(history_parts)
     recent_turns = "\n".join(
         f"Q: {t['question']} -> A: {(t['answer'] or '')[:300]}" for t in prior_turns[-3:]
     )

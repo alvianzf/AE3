@@ -39,6 +39,7 @@ _PROVIDER_SETTING_KEY = "llm_provider"
 # candidates — finished in a few seconds) while still turning a genuine
 # stall into a clean, fast openai.APIError instead of an indefinite hang.
 _CHAT_TIMEOUT_SECONDS = 90.0
+_STREAM_MAX_SECONDS = 90.0  # total wall-clock ceiling for a single streamed call
 
 # embed() had no timeout at all until found live, 2026-11-25: with a
 # dedicated embedding deployment unreachable, a request/consult/library-
@@ -319,6 +320,8 @@ class LLMClient:
         record_tokens below).
         """
         self._check_budget()
+        import time as _time
+        deadline = _time.monotonic() + _STREAM_MAX_SECONDS
         stream = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
             model=self.model, max_tokens=max_tokens,
             messages=[
@@ -328,18 +331,32 @@ class LLMClient:
             extra_body=extra_body, stream=True, stream_options={"include_usage": True},
         )
         usage = dict(input_tokens=0, output_tokens=0)
-        for chunk in stream:
-            if getattr(chunk, "usage", None):
-                usage = {"input_tokens": chunk.usage.prompt_tokens,
-                         "output_tokens": chunk.usage.completion_tokens}
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            reasoning = getattr(delta, "reasoning_content", None)
-            if reasoning:
-                yield "thinking", reasoning
-            if delta.content:
-                yield "delta", delta.content
+        got_answer = False
+        try:
+            for chunk in stream:
+                if _time.monotonic() > deadline:
+                    if not got_answer:
+                        raise TimeoutError(
+                            f"{self.model} ({self.role.value}) stream exceeded {_STREAM_MAX_SECONDS}s before emitting answer text"
+                        )
+                    break
+                if getattr(chunk, "usage", None):
+                    usage = {"input_tokens": chunk.usage.prompt_tokens,
+                             "output_tokens": chunk.usage.completion_tokens}
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                reasoning = getattr(delta, "reasoning_content", None)
+                if reasoning:
+                    yield "thinking", reasoning
+                if delta.content:
+                    got_answer = True
+                    yield "delta", delta.content
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
         self._record_usage(usage)
         yield "done", usage
 

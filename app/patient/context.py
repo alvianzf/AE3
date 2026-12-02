@@ -94,6 +94,7 @@ class PatientContext:
 # be over-engineering for a single call site; hardcoded and named clearly
 # per CLAUDE.md's "hardcode until there's a real reason to configure it".
 _RECENT_LAB_COUNT = 10
+_MAX_QUESTIONNAIRE_CHARS = 2500
 
 # How many of the most relevant uploaded-document chunks to surface per
 # question (app/vault.py's search_client_documents) — question-scoped
@@ -135,6 +136,8 @@ def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext 
     if response:
         answers = response.get("answers") or {}
         questionnaire_summary = "; ".join(f"{q}: {a}" for q, a in answers.items())
+        if len(questionnaire_summary) > _MAX_QUESTIONNAIRE_CHARS:
+            questionnaire_summary = questionnaire_summary[:_MAX_QUESTIONNAIRE_CHARS].rstrip() + "…"
 
     uploaded_document_names = [
         f["original_name"] for f in vault.list_uploaded_files(practitioner_id, client_id)

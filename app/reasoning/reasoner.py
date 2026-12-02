@@ -208,7 +208,7 @@ def answer(question: str, patient: PatientContext, traversal: TraversalResult,
     # emitting answer text. 20,000 is still far above any real answer's
     # length (chat_json's own established ceiling for this reason).
     text, usage = get_client(Role.REASONER).chat_text(
-        REASONER_SYSTEM, prompt, max_tokens=20_000)
+        REASONER_SYSTEM, prompt, max_tokens=8_192)
     return ReasonedAnswer(text=text, usage=usage, citations=traversal.accumulated)
 
 
@@ -282,7 +282,7 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     # max_tokens comment in answer() above for why this is 20,000, not
     # the old 100,000.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-        REASONER_SYSTEM, prompt, max_tokens=20_000):
+        REASONER_SYSTEM, prompt, max_tokens=8_192):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -377,7 +377,7 @@ def library_answer_streaming(question: str, traversal: TraversalResult,
     # Same "let the Reasoner actually think" reasoning as answer() above,
     # including the capped max_tokens and the ("thinking", ...) passthrough.
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=20_000):
+            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=8_192):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -884,7 +884,7 @@ def generate_session_document(
     # worth of sources and history is exactly the kind of synthesis that
     # benefits from it.
     text, usage = get_client(Role.REASONER).chat_text(
-        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=20_000)
+        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192)
     return text, usage, sources
 
 
@@ -914,7 +914,7 @@ def generate_session_document_streaming(
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
     for kind_, payload in get_client(Role.REASONER).chat_text_stream(
-            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=20_000):
+            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192):
         if kind_ == "delta":
             parts.append(payload)
             yield "delta", payload

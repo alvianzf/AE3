@@ -139,6 +139,29 @@ class SurgicalReviseAndRetryTests(unittest.TestCase):
             with_options_kwargs = mock_anthropic.return_value.with_options.call_args.kwargs
             self.assertEqual(with_options_kwargs.get("max_retries"), 0)
 
+    def test_checker_filters_to_only_cited_chunks_when_citations_present(self):
+        reasoned = ReasonedAnswer(
+            text="Ferritin is 18 ng/mL [2].",
+            usage={"input_tokens": 0, "output_tokens": 0},
+            citations=[
+                _citation("UNCITED CHUNK 1"),
+                _citation("CITED CHUNK 2"),
+                _citation("UNCITED CHUNK 3"),
+            ],
+        )
+        with patch("app.reasoning.llm_checker.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"judgments": [{"sentence_index": 0, "meta_commentary": False, "supporting_evidence_indices": [0]}]},
+                {"input_tokens": 5, "output_tokens": 2},
+            )
+            verdict = llm_checker.check("Ferritin?", reasoned, "")
+
+        prompt_sent = mocked_get_client.return_value.chat_json.call_args[0][1]
+        self.assertIn("CITED CHUNK 2", prompt_sent)
+        self.assertNotIn("UNCITED CHUNK 1", prompt_sent)
+        self.assertNotIn("UNCITED CHUNK 3", prompt_sent)
+        self.assertEqual(verdict["verdict"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

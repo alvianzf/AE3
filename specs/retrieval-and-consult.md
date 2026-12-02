@@ -75,9 +75,10 @@ Multi-turn continuity is split cleanly by stage:
   `decompose_query()` solely to resolve follow-up pronouns ("her", "that
   dose", "what else?") into standalone search queries — keeping embeddings
   sharp and per-hop prompts compact.
-- **Reasoner & Turbo** receive `reasoner_question`, which prefixes the
-  session's `initial_summary` and last 6 full turns onto `raw_question`
-  for full conversational prose continuity.
+- **Reasoner & Turbo** receive `reasoner_question`, which prefixes a
+  trimmed `initial_summary` (up to 2,500 chars), compacted 1-line
+  summaries of older turns (`history[:-2]`), and the last 2 turns
+  verbatim onto `raw_question` for full conversational prose continuity.
 
 ### The two retrieval modes
 
@@ -366,25 +367,16 @@ the original cost/latency tradeoff was about, and (on Anthropic)
 `chat_json`'s forced `tool_choice` is structurally incompatible with
 extended thinking regardless.
 
-**Chain-of-thought is capped and streamed live, not silent.** Found
-live, 2026-12-01: `REASONER_MODEL` (`moonshotai/Kimi-K3`) has implicit
-chain-of-thought costing 30-120s+ per call with nothing shown the
-whole time, and `answer()`/`answer_streaming()`/
-`library_answer_streaming()`'s uncapped `max_tokens=100_000` meant
-nothing bounded how long that thinking could run — capped to 20,000.
-`chat_text_stream()` (`app/clients/llm_client.py` and
-`anthropic_client.py`) now yields a `("thinking", text)` event
-alongside the existing `("delta", text)`/`("done", usage)` ones (on
-Anthropic, read off the raw SDK stream's `thinking_delta` content
-blocks — `stream.text_stream` alone drops them); `app/main.py`'s
-consult and library-chat SSE routes forward it as a `reasoning_delta`
-event. The frontend (`consult/+page.svelte`, `AskLibraryModal.svelte`)
-renders this in a dashed-border "Thinking (unverified, not the final
-answer)" panel, shown only until real answer text starts — this raw
-chain-of-thought is **never persisted and never checker-verified**,
-and is labeled as such everywhere it appears; it exists purely so the
-stream doesn't go silent during a long reasoning pass, not as a
-second, lower-bar answer surface.
+**Chain-of-thought is capped and streamed live, not silent.** Reasoner
+free-text and document-drafting calls are capped at `max_tokens=8_192`
+(and bounded by `_STREAM_MAX_SECONDS = 90.0` in
+`LLMClient.chat_text_stream()`). `chat_text_stream()` (`app/clients/
+llm_client.py` and `anthropic_client.py`) yields `("thinking", text)`
+alongside `("delta", text)`/`("done", usage)` (on Anthropic, read off
+`thinking_delta` blocks); `app/main.py`'s consult and library-chat SSE
+routes forward it as `reasoning_delta`. The frontend renders it in a
+dashed-border "Thinking (unverified, not the final answer)" panel until
+real answer text starts — never persisted and never checker-verified.
 
 - Speaks in first person as a colleague ("what you 'know'"), never
   describes itself as searching or querying a database.
@@ -434,16 +426,14 @@ second, lower-bar answer surface.
 
 ### The Checker
 
-`app/reasoning/llm_checker.py`'s `check()` is an LLM-as-judge
-alternative to a (still-present but unused by default) local HHEM
-classifier — switched because HHEM cost 28-105s/call on this VPS's CPU
-versus 1-4s for one batched `Role.CHECKER` call. It splits the answer
-into sentences (`_sentences()`, splitting on newlines first so a bulleted
-list's items aren't merged into one run-on unit before punctuation
-splitting — a real bug this fixed), then makes one batched `chat_json`
-call judging every sentence against every piece of evidence (every
-accumulated chunk/entity, truncated to 3000 chars each, plus the full
-patient context text truncated to 20,000 chars) at once.
+`llm_checker.py`'s `check()` splits the answer into sentences
+(`_sentences()`, splitting on newlines first so bulleted items aren't
+merged into one run-on unit) and makes one batched `chat_json` call
+judging every sentence against the **cited** evidence passages (filtering
+`reasoned.citations` to `[N]` markers referenced in `reasoned.text`, or
+all citations when no `[N]` markers exist such as Turbo mode, each
+truncated to 2,000 chars) plus patient context (truncated to 12,000 chars)
+at once.
 
 `CHECK_SYSTEM` grounds a sentence if a single passage states it, if
 combining facts across several passages establishes it, or if it's "a
