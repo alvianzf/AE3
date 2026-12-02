@@ -211,14 +211,21 @@ coarse "nebius: ok/degraded" that could hide it.
   probe instead of their sum.
 - **LLM call timeout & retry control**: both `LLMClient` (`app/clients/
   llm_client.py`) and `AnthropicLLMClient` (`app/clients/
-  anthropic_client.py`) instantiate their underlying SDKs with
-  `max_retries=0` so retry behavior is explicit in application code rather
-  than silently multiplied by SDK-internal retries. Most roles use
-  `_CHAT_TIMEOUT_SECONDS = 90.0`; `Role.ANSWER_ENGINE` — the retrieval-
-  phase role, several small structured calls per request — uses
-  `_FAST_TIMEOUT_SECONDS = 20.0` with one explicit retry in `chat_json()`
-  on both providers. See `retrieval-and-consult.md` for retrieval-side
-  latency bounds.
+  anthropic_client.py`) instantiate their underlying SDKs with the SDK's
+  default retry behavior — `max_retries=0` is scoped to `chat_json()`'s
+  own `with_options(...)` call only, on both providers, not the client
+  constructor. Found live, 2026-12-02: setting it at the constructor
+  also silently disabled the SDK's retry for `chat_text`/
+  `chat_text_stream`, which have no retry loop of their own and depend
+  on it — the Reasoner's one-shot streaming answer then failed outright
+  on a transient blip instead of the SDK silently retrying it. `chat_json`
+  needs the override because it already retries itself once on a broken
+  response; letting the SDK retry too would multiply that into up to 6x
+  the per-call timeout. Most roles use `_CHAT_TIMEOUT_SECONDS = 90.0`;
+  `Role.ANSWER_ENGINE` — the retrieval-phase role, several small
+  structured calls per request — uses `_FAST_TIMEOUT_SECONDS = 20.0`
+  with that one explicit retry in `chat_json()` on both providers. See
+  `retrieval-and-consult.md` for retrieval-side latency bounds.
 - **Data isolation (security)**: cross-practitioner data isolation is
   enforced by Postgres itself via schema separation
   (`vault_<practitioner_id>`), not by an application-level

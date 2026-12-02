@@ -1,5 +1,38 @@
 # Specs changelog
 
+## 2026-12-02 — Scope max_retries=0 to chat_json's own call, not the whole client
+
+Found live: a Consult request failed outright with "The AI service is
+temporarily unavailable" on the Reasoner's answer step, right after the
+same-day fix for `chat_json()`'s retry-stacking bug (SDK `max_retries=2`
+silently multiplying its own 2-attempt loop into 6x the per-call
+timeout). That fix set `max_retries=0` on the whole `LLMClient`/
+`AnthropicLLMClient` constructor — which also disabled the SDK's retry
+for `chat_text`/`chat_text_stream`, neither of which has a retry loop of
+its own. The Reasoner's one-shot streaming answer depends on the SDK
+silently retrying a transient blip; with the client-wide override, a
+single flaky connection now failed the whole request instead of
+recovering invisibly, the exact failure mode the original fix was
+trying to prevent elsewhere.
+
+Fix: `max_retries=0` now lives only on `chat_json()`'s own
+`with_options(...)` call (both `app/clients/llm_client.py` and
+`app/clients/anthropic_client.py`), not the client constructor —
+`chat_text`/`chat_text_stream`/the tool-calling loop keep the SDK's
+default retry.
+
+Also found while diagnosing: the three bare `except openai.APIError:`
+handlers in `app/main.py` (consult, library chat, document draft
+streams) logged nothing at all on a real failure — a production
+incident here produced zero grep-able trace, which is why this took
+reading the SDK-level change's diff rather than a one-line log search.
+Added `logging.warning(...)` to each, with the actual exception.
+
+`tests/test_llm_checker.py`'s `test_llm_clients_disable_sdk_max_retries`
+replaced with `test_chat_json_disables_sdk_retry_for_its_own_call_only`
+— asserts the override on `chat_json()`'s own call instead of the
+client constructor.
+
 ## 2026-12-02 — Cross-encoder + RRF pre-filter before the LLM relevance judge
 
 Built from a live benchmark against `recall_eval.py`'s 12 cases on
