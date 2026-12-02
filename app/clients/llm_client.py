@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
-from openai import APITimeoutError, OpenAI
+from openai import APIStatusError, APITimeoutError, OpenAI
 
 from .. import core_store
 from ..config import get_config
@@ -244,6 +244,12 @@ class LLMClient:
                 text, response = _call()
             except APITimeoutError:
                 return None, None, True
+            except APIStatusError as exc:
+                if exc.status_code in (429, 500, 502, 503, 504, 529):
+                    import time as _time
+                    _time.sleep(1.0)
+                    return None, None, False
+                raise
             if text is None:
                 return None, None, False
             try:
@@ -322,16 +328,27 @@ class LLMClient:
         self._check_budget()
         import time as _time
         deadline = _time.monotonic() + _STREAM_MAX_SECONDS
-        stream = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
-            model=self.model, max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-            extra_body=extra_body, stream=True, stream_options={"include_usage": True},
-        )
         usage = dict(input_tokens=0, output_tokens=0)
         got_answer = False
+        stream = None
+        for attempt in range(2):
+            try:
+                stream = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
+                    model=self.model, max_tokens=max_tokens,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": prompt},
+                    ],
+                    extra_body=extra_body, stream=True, stream_options={"include_usage": True},
+                )
+                break
+            except APIStatusError as exc:
+                # Nebius returns HTTP 529 ("System is overloaded") on busy
+                # deployments, which the OpenAI SDK does not retry by default.
+                if attempt == 0 and exc.status_code in (429, 500, 502, 503, 504, 529):
+                    _time.sleep(1.0)
+                    continue
+                raise
         try:
             for chunk in stream:
                 if _time.monotonic() > deadline:
@@ -353,10 +370,11 @@ class LLMClient:
                     got_answer = True
                     yield "delta", delta.content
         finally:
-            try:
-                stream.close()
-            except Exception:
-                pass
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
         self._record_usage(usage)
         yield "done", usage
 

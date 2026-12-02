@@ -1,5 +1,15 @@
 # Specs changelog
 
+## 2026-12-02 — Retry HTTP 529 on streamed Reasoner calls and switch off overloaded `-fast` endpoint
+
+Found live: `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast` returned HTTP
+`529 System is overloaded` on Nebius, which the OpenAI SDK does not
+automatically retry. Added a 1-second pre-stream retry in
+`LLMClient.chat_text_stream()` (`app/clients/llm_client.py`) for
+transient status codes `(429, 500, 502, 503, 504, 529)`, and moved
+`REASONER_MODEL` to the standard `deepseek-ai/DeepSeek-V4.1-Flash-1017`
+endpoint.
+
 ## 2026-12-02 — Fix 3.5–5.8 minute Reasoner stalls, compact Reasoner/Checker context, and add wall-clock stream cap
 
 Live VPS telemetry after the retrieval/pre-filter fixes showed retrieval
