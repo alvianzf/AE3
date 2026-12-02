@@ -169,7 +169,7 @@ def _sentences(text: str) -> list[str]:
 # covers essentially every real chunk seen so far; 10 citations at that
 # size is still a modest prompt for a single chat_json call.
 _MAX_EVIDENCE_CHARS = 2000
-_MAX_PATIENT_CONTEXT_CHARS = 30_000
+_MAX_PATIENT_CONTEXT_CHARS = 60_000
 _CITE_REF_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
