@@ -4479,6 +4479,7 @@ def me_draft_document(client_id: str, session_id: str, kind: str, body: Document
                        "duration_s": round(time.monotonic() - t0, 2), **verdict["usage"]})
             if verdict["unsupported"]:
                 text = _strip_unsupported(text, verdict["unsupported"])
+            text = reasoner.strip_empty_headings(text)
         except openai.APIError as exc:
             # Same reasoning as the consult route's identical branch — this
             # never logged the real exception before (found live, 2026-12-02).

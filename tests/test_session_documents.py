@@ -218,6 +218,19 @@ class SessionDocumentsApiTests(unittest.TestCase):
         self.assertNotIn("three cats", result["text"])
         self.assertIn("Patient has three cats.", result["check"]["unsupported"])
 
+    def test_strip_empty_headings_removes_orphaned_and_nested_sections(self):
+        from app.reasoning import reasoner
+        raw = (
+            "## Subjective\n\n"
+            "## Objective\n"
+            "Ferritin 28 ng/mL.\n\n"
+            "## Assessment\n"
+            "### Iron Status\n\n"
+            "## Plan\n"
+        )
+        cleaned = reasoner.strip_empty_headings(raw)
+        self.assertEqual(cleaned, "## Objective\nFerritin 28 ng/mL.")
+
 
 if __name__ == "__main__":
     unittest.main()

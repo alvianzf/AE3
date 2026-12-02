@@ -628,19 +628,23 @@ _ANTI_FABRICATION_RULES = (
 CLINICIAN_NOTE_SYSTEM = (
     "You are a practitioner drafting your own clinical note immediately after a "
     "consultation, for your own records and for any colleague who reads it later.\n\n"
-    "Structure the note in Markdown with exactly these section headings, in order:\n"
+    "Structure the note in Markdown using these section headings (in order), "
+    "omitting any heading that has no data:\n"
     "## Subjective\n"
     "What the client reported, in their own terms — symptoms, concerns, history "
-    "as told to you. State 'None recorded' if nothing was reported.\n\n"
+    "as told to you.\n\n"
     "## Objective\n"
     "What you observed, measured, or reviewed — lab results, exam findings, "
-    "documented history. State 'None recorded' if nothing was reviewed.\n\n"
+    "documented history.\n\n"
     "## Assessment\n"
     "What the Subjective and Objective findings mean clinically — your "
     "interpretation, not a repeat of the findings.\n\n"
     "## Plan\n"
     "The concrete actions that follow — treatment, monitoring, follow-up.\n\n"
     "Rules:\n"
+    "- Every heading must have at least one paragraph or bullet list under it. "
+    "If there is no data for a section, omit that heading completely — never "
+    "leave an empty heading or write 'None recorded'.\n"
     "- Attribute every statement correctly: 'the client reported' for what they "
     "said, 'noted' or the specific measurement for what you observed — never "
     "blur the two.\n"
@@ -690,6 +694,8 @@ CLIENT_REPORT_SYSTEM = (
     "know (e.g. 'metabolites' needs a plain gloss, not a bare clinical term).\n"
     "- Only write a topic section for something actually discussed or found in "
     "this consultation — never pad with a generic section nobody raised.\n"
+    "- Every heading must have content under it — if there is no data for a "
+    "section, omit that heading completely.\n"
     "- If an existing draft is given, revise or extend it rather than starting "
     "over, unless told otherwise.\n"
     "- If the practitioner gives a specific instruction, follow it exactly even "
@@ -841,6 +847,42 @@ def _build_document_prompt(
     return prompt, sources
 
 
+_MD_HEADING_LINE = re.compile(r"^\s{0,3}(#{1,6})\s+\S")
+
+
+def strip_empty_headings(markdown_text: str) -> str:
+    """Remove any Markdown heading that has no body content before the next
+    same-or-higher-level heading (or EOF). Iterates so a parent heading whose
+    only child was an empty subheading is also removed."""
+    if not markdown_text:
+        return markdown_text
+    lines = markdown_text.splitlines()
+    changed = True
+    while changed:
+        changed = False
+        out: list[str] = []
+        i = 0
+        while i < len(lines):
+            m = _MD_HEADING_LINE.match(lines[i])
+            if not m:
+                out.append(lines[i])
+                i += 1
+                continue
+            level = len(m.group(1))
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            next_m = _MD_HEADING_LINE.match(lines[j]) if j < len(lines) else None
+            if j >= len(lines) or (next_m is not None and len(next_m.group(1)) <= level):
+                changed = True
+                i = j
+                continue
+            out.append(lines[i])
+            i += 1
+        lines = out
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def generate_session_document(
     kind: str, turns: list[dict], prior_document: str | None = None,
     instruction: str | None = None, pattern_context: str | None = None,
@@ -885,7 +927,7 @@ def generate_session_document(
     text, usage = get_client(Role.REASONER).chat_text(
         _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192,
         extra_body={**NO_THINKING, "reasoning_effort": "minimal"})
-    return text, usage, sources
+    return strip_empty_headings(text), usage, sources
 
 
 def generate_session_document_streaming(
@@ -923,4 +965,4 @@ def generate_session_document_streaming(
             yield "thinking", payload
         else:
             usage = payload
-    yield "done", ("".join(parts), usage, sources)
+    yield "done", (strip_empty_headings("".join(parts)), usage, sources)
