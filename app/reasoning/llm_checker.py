@@ -79,7 +79,12 @@ CHECK_SYSTEM = (
     "fact, value, mechanism, or action — those still need checking below.\n\n"
     "For each non-meta sentence, decide whether it is actually grounded in "
     "the evidence — not whether it is phrased exactly as the evidence "
-    "phrases it. A sentence is grounded if:\n"
+    "phrases it. One of the evidence passages may be the client's own "
+    "clinical record and uploaded lab/test documents (with dated test "
+    "results, reference ranges, and file excerpts); treat facts, values, "
+    "and reference ranges stated in the client's record or uploaded files "
+    "as grounded evidence just like library passages. A sentence (or "
+    "Markdown table row) is grounded if:\n"
     "- a single passage states its claim directly, or\n"
     "- combining the facts stated across two or more passages establishes "
     "it (e.g. one passage gives a value, another states what that value "
@@ -117,6 +122,7 @@ def ping() -> dict:
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _BULLET_PREFIX = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
 _BOLD_ONLY_LINE = re.compile(r"^\*\*[^*]+\*\*:?$")
+_MD_TABLE_SEP = re.compile(r"^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$")
 
 
 def _sentences(text: str) -> list[str]:
@@ -136,7 +142,7 @@ def _sentences(text: str) -> list[str]:
     sentences: list[str] = []
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or _MD_TABLE_SEP.match(line):
             continue
         line = _BULLET_PREFIX.sub("", line)
         if not line or _BOLD_ONLY_LINE.match(line):
@@ -163,7 +169,7 @@ def _sentences(text: str) -> list[str]:
 # covers essentially every real chunk seen so far; 10 citations at that
 # size is still a modest prompt for a single chat_json call.
 _MAX_EVIDENCE_CHARS = 2000
-_MAX_PATIENT_CONTEXT_CHARS = 12_000
+_MAX_PATIENT_CONTEXT_CHARS = 30_000
 _CITE_REF_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 

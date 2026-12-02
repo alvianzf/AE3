@@ -162,6 +162,32 @@ class SurgicalReviseAndRetryTests(unittest.TestCase):
         self.assertNotIn("UNCITED CHUNK 3", prompt_sent)
         self.assertEqual(verdict["verdict"], "pass")
 
+    def test_sentences_skips_markdown_table_separators(self):
+        text = (
+            "| Marker | Value | Reference |\n"
+            "| --- | :---: | ---: |\n"
+            "| Ferritin | 18 | 30-150 |\n"
+        )
+        sents = llm_checker._sentences(text)
+        self.assertEqual(len(sents), 2)
+        self.assertNotIn("---", sents[1])
+
+    def test_checker_preserves_patient_context_beyond_12k(self):
+        long_patient = ("x" * 13_000) + "\nFerritin 18 ng/mL (ref 30-150)"
+        reasoned = ReasonedAnswer(
+            text="Ferritin is 18 ng/mL.",
+            usage={"input_tokens": 0, "output_tokens": 0},
+            citations=[],
+        )
+        with patch("app.reasoning.llm_checker.get_client") as mocked_get_client:
+            mocked_get_client.return_value.chat_json.return_value = (
+                {"judgments": [{"sentence_index": 0, "meta_commentary": False, "supporting_evidence_indices": [0]}]},
+                {"input_tokens": 5, "output_tokens": 2},
+            )
+            llm_checker.check("Ferritin?", reasoned, long_patient)
+        prompt_sent = mocked_get_client.return_value.chat_json.call_args[0][1]
+        self.assertIn("Ferritin 18 ng/mL (ref 30-150)", prompt_sent)
+
 
 if __name__ == "__main__":
     unittest.main()
