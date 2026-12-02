@@ -160,7 +160,17 @@ unresolved) — 6G was picked from `free -h`'s real headroom at the time
 (7.7G total, ~5.8G available), not derived from a worst-case ingest
 size; a larger document than this one could still OOM at 6G. The
 durable fix is restoring Nebius billing and turning `EMBEDDER_FORCE_LOCAL`
-back off, not an ever-higher ceiling. **Not tracked in this repo or the
+back off, not an ever-higher ceiling.
+
+Added 2026-12-02, same shape of cost but not conditional: a cross-encoder
+model (`app/retrieval/fusion.py`, retrieval's pre-filter — see
+`specs/retrieval-and-consult.md`) is a second resident model, same ~22M-
+param size class as `local_embedder.py`'s, but it loads on first real
+retrieval call regardless of `EMBEDDER_FORCE_LOCAL` and stays resident
+from then on. Small relative to the 6G headroom here, not a repeat of
+this incident — noted so a future memory investigation knows it's there.
+
+**Not tracked in this repo or the
 deploy workflow** — `/etc/systemd/system/clinic.service` is server-side
 config, edited directly and not synced by CI; a fresh server needs this
 set manually (`systemctl edit` or edit the unit file directly, then

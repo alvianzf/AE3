@@ -1,5 +1,45 @@
 # Specs changelog
 
+## 2026-12-02 — Cross-encoder + RRF pre-filter before the LLM relevance judge
+
+Built from a live benchmark against `recall_eval.py`'s 12 cases on
+production (run via a separate tool, Gemini's Antigravity, against this
+app's own eval script): a local cross-encoder
+(`cross-encoder/ms-marco-MiniLM-L-6-v2`, ~1.3s on this VPS's CPU for
+~80 merged candidates) scores every merged vector/fulltext candidate
+directly against the question, and reciprocal rank fusion (RRF, `k=60`)
+combines the vector/fulltext/cross-encoder rankings into one score to
+decide which ~25 (`fusion.PREFILTER_KEEP`) of the merged pool survive —
+before the LLM judge (`general_lookup.rerank()` /
+`traversal.llm_judge_relevance()`) ever sees them, shrinking that call's
+prompt and making it faster without changing what it decides: a
+pre-filter only, never the final keep-or-drop call.
+
+New shared module `app/retrieval/fusion.py` (`cross_encoder_scores()`,
+`rrf_fuse()`) — same lazy-singleton-model pattern as
+`app/clients/local_embedder.py`. Wired into both
+`general_lookup.lookup()`'s `_search_one()` and deep_research's seed
+stage (`seed_search.seed()`), per the benchmark's own recommendation to
+cover both retrieval paths.
+
+Verified live afterward: re-ran `recall_eval.py` against production
+with the pre-filter forced off (`PREFILTER_KEEP` monkeypatched to a
+huge value) and with it on — identical 11/12 pass rate either way,
+confirming the one failing case ("DUTCH Dozen... androgen levels") is a
+pre-existing gap (the benchmark's own docstring already allows for a
+case needing an update when the library's content changes), not a
+regression this change introduced.
+
+Flagged, not fixed: the cross-encoder is a second resident local model
+in the app's one gunicorn worker (same ~22M-param size class as
+`local_embedder.py`'s embedder fallback, see `DEPLOY.md`'s `MemoryMax`
+history) — but unconditional rather than an emergency-only fallback, so
+it always loads on first real retrieval call. Small relative to the 6G
+headroom, not a repeat of that incident, but noted everywhere that
+history is discussed.
+
+Touches `retrieval-and-consult.md`, `architecture.md`, `DEPLOY.md`.
+
 ## 2026-12-02 — Fix 2–5 minute Consult stalls: SDK retry multiplier, integer-index judging, 2-step entity-bridged chunk hops, surgical Checker repair, and on-demand document redrafting
 
 Investigated 147s–352s (2.5–5.9 minute) production Consult runs via code

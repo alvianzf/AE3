@@ -91,7 +91,12 @@ separately below):
    `top_k=cfg.traversal_seed_top_k_broad`,
    `max_chunks_per_document=cfg.seed_max_chunks_per_document`, running its
    two vector queries and one fulltext query concurrently via
-   `ThreadPoolExecutor(max_workers=3)`), followed by one structural 1-hop
+   `ThreadPoolExecutor(max_workers=3)`). When the merged seed pool exceeds
+   `fusion.PREFILTER_KEEP` (25), `app/retrieval/fusion.py`'s cross-encoder
+   + RRF pre-filter (see the `general_lookup` section below for the full
+   mechanism) trims it before the per-document cap runs, so that cap
+   drops each document's weakest matches by real fused relevance rather
+   than raw vector/fulltext merge order. Followed by one structural 1-hop
    chunk expansion (`store.fetch_hop_neighbors`, up to
    `cfg.traversal_stage1_hop_limit` chunks), then **one unified batched
    relevance judgment** (`judge_fn`) over the combined unique seed + 1-hop
@@ -244,6 +249,29 @@ grade only for presentation — never before the cap. Each chunk's
 cosine-similarity or `ts_rank` `score` is carried through onto the final
 record (previously computed by `pgvector_store.search()` and silently
 discarded).
+
+**Cross-encoder + RRF pre-filter, before the LLM judge ever sees the
+pool.** Built from a live benchmark against `recall_eval.py`'s cases on
+production, 2026-12-02: `app/retrieval/fusion.py`'s
+`cross_encoder_scores()` runs a local `cross-encoder/ms-marco-MiniLM-L-6-v2`
+model (lazy-loaded, same "resident model via `transformers`" pattern as
+`app/clients/local_embedder.py` — ~22M params, stays resident in the one
+gunicorn worker once loaded) over every merged candidate against the
+question directly (~1.3s on the production VPS's CPU for ~80
+candidates). `rrf_fuse()` (reciprocal rank fusion, Cormack et al. 2009,
+`k=60`) then combines the vector-search rank, the fulltext-search rank,
+and this cross-encoder rank into one score per candidate, and only the
+top `fusion.PREFILTER_KEEP` (25) survive to `rerank()` below — shrinking
+that call's prompt and making it faster without changing what it
+decides: this is a pre-filter only, it never makes the final keep-or-
+drop call itself, and is skipped outright when the merged pool is
+already <= 25. Wired into both this function (`_search_one()`) and
+deep_research's Stage 1 (`seed_search.seed()`, see above). Verified live
+afterward by re-running `recall_eval.py` against production with the
+pre-filter forced off (`PREFILTER_KEEP` monkeypatched huge): identical
+11/12 pass rate either way — the one failing case is a pre-existing gap
+(the expected document's title no longer matches what the benchmark
+case names), not something this pre-filter introduced.
 
 **Reranked before that cap, not after.** `general_lookup.rerank()` — one
 batched `Role.ANSWER_ENGINE` `chat_json` call (`RERANK_SCHEMA`,
@@ -678,12 +706,17 @@ real knowledge-base chunk is.
   this file covers the pipeline behind them, not the wire contract.
 - **Retrieval paths**: `app/retrieval/general_lookup.py` (`lookup()` —
   decompose → form-query → dual-embed → three-way pgvector search →
-  rerank → per-document cap) and `app/retrieval/traversal.py` (
-  `GraphTraversalRetriever.retrieve_streaming()` — seed via
-  `app/retrieval/seed_search.py`'s `seed()`/`two_stage_discover()`,
-  judge the seed frontier, then hop-judge-prune to `max_depth`). Both
-  return a `TraversalResult` (`accumulated`, `path_log`, `usage`) so
-  `app/main.py` and `app/reasoning/reasoner.py` branch on neither.
+  cross-encoder+RRF pre-filter → rerank → per-document cap) and
+  `app/retrieval/traversal.py` (`GraphTraversalRetriever.retrieve_streaming()`
+  — seed via `app/retrieval/seed_search.py`'s `seed()`/`two_stage_discover()`
+  (same cross-encoder+RRF pre-filter before its per-document cap), judge
+  the seed frontier, then hop-judge-prune to `max_depth`). Both return a
+  `TraversalResult` (`accumulated`, `path_log`, `usage`) so `app/main.py`
+  and `app/reasoning/reasoner.py` branch on neither.
+- **Candidate fusion**: `app/retrieval/fusion.py` — `cross_encoder_scores()`
+  (local `cross-encoder/ms-marco-MiniLM-L-6-v2`) and `rrf_fuse()`
+  (reciprocal rank fusion), shared by both retrieval paths above.
+  `PREFILTER_KEEP` (25) is the trim target.
 - **Generation/verification**: `app/reasoning/reasoner.py`'s
   `answer_streaming()` (`Role.REASONER`, streamed) writes the cited
   answer; `app/reasoning/llm_checker.py`'s `check()` (`Role.CHECKER`)
@@ -740,7 +773,12 @@ real knowledge-base chunk is.
 - **Latency**: `general_lookup`'s three searches run concurrently
   (`ThreadPoolExecutor(max_workers=3)`), each ~40ms against the current
   ~16K-row `chunk_embeddings` table (no ANN index yet — still fine at
-  this size, see the audit note above). `fetch_hop_neighbors()` (one
+  this size, see the audit note above). The cross-encoder+RRF pre-filter
+  (`app/retrieval/fusion.py`) adds ~1.3s on the production VPS's CPU when
+  the merged pool exceeds 25 candidates, but shrinks the subsequent LLM
+  judge's prompt in exchange — net effect validated by re-running
+  `recall_eval.py` with and against it (see the `general_lookup` section
+  above). `fetch_hop_neighbors()` (one
   per deep_research hop) runs ~4-7ms warm after the `NodeUniqueIndexSeek`
   fix (was ~200ms-1.1s via an unindexed `AllNodesScan` before it — see
   that section above). Every chat role call is bounded by a timeout in
@@ -782,6 +820,15 @@ real knowledge-base chunk is.
   never re-enter via a neighbor edge or a later search. Grade is
   explicitly never a hard filter (a trust signal only), so it carries
   no access-control weight — don't rely on it for privacy.
+- **Resource footprint**: the cross-encoder pre-filter's model
+  (`app/retrieval/fusion.py`) is a second resident local model in the
+  one gunicorn worker process, same size class (~22M params) as
+  `app/clients/local_embedder.py`'s embedder fallback — but unconditional
+  (loads lazily on first real retrieval call, then always stays
+  resident) rather than only under `EMBEDDER_FORCE_LOCAL`. See
+  `DEPLOY.md`'s `MemoryMax` history for the precedent this follows; small
+  relative to the 6G headroom raised there, not a repeat of that
+  incident.
 - **Observability**: `retrieve_streaming()` yields a `HopProgress` after
   every hop and `main.py` emits `agent_start`/`agent_done` SSE events
   per AI-team call with real token usage and wall-clock duration — a

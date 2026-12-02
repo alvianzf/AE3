@@ -136,6 +136,12 @@ rebuilding the vector index and every stored chunk embedding at the local
 model's dimension — it's a hotfix runbook step, not a normal boot-time
 config choice.
 
+A second, unrelated local model runs unconditionally rather than as a
+fallback: `app/retrieval/fusion.py`'s cross-encoder pre-filter (see
+`specs/retrieval-and-consult.md`), same size class and resident-model
+pattern as `local_embedder.py` but always loaded once the first real
+retrieval call hits it, not gated behind a setting.
+
 `/api/health` pings every chat-model role plus Neo4j and Postgres
 concurrently (`ThreadPoolExecutor`) and reports each independently, so a
 single role's bad API key shows up as that role being down rather than a
