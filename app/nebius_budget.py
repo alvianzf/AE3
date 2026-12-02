@@ -62,8 +62,8 @@ PRICING_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     # catalog at all (confirmed via models.list(), not just a 403 on a
     # listed model), so this is a real model swap, not a pricing-only fix.
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.30, 1.20),
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": (0.30, 1.20),
-    "deepseek-ai/DeepSeek-V4-Pro-0813": (0.50, 1.80),
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": (0.60, 2.40),
+    "deepseek-ai/DeepSeek-V4-Pro-0813": (1.32, 3.96),
 }
 
 ALERT_THRESHOLDS_PCT = (50, 75, 90)
