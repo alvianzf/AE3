@@ -83,6 +83,44 @@ class ReasonerThinkingEnabledTests(unittest.TestCase):
             list(turbo.draft_answer_streaming("q", _patient(), titles=[]))
         self._assert_no_thinking_disable(fake_client, "chat_text_stream")
 
+    def test_stream_falls_back_to_fallback_model_on_529(self):
+        import httpx
+        from openai import APIStatusError
+        from app.clients.llm_client import LLMClient, Role
+
+        client = LLMClient(Role.REASONER)
+        resp_529 = httpx.Response(529, request=httpx.Request("POST", "https://example.com"))
+        err_529 = APIStatusError("overloaded", response=resp_529, body=None)
+
+        delta = MagicMock()
+        delta.reasoning_content = None
+        delta.content = "ok"
+        chunk = MagicMock()
+        chunk.usage = None
+        chunk.choices = [MagicMock(delta=delta)]
+
+        called_models = []
+        def fake_create(**kwargs):
+            called_models.append(kwargs["model"])
+            if kwargs["model"] == "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+                raise err_529
+            return iter([chunk])
+
+        client._client = MagicMock()
+        client._client.with_options.return_value.chat.completions.create.side_effect = fake_create
+        with patch.object(client, "_check_budget"), patch.object(client, "_record_usage"), patch("time.sleep"):
+            events = list(client.chat_text_stream(
+                "sys", "prompt",
+                model_override="deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                fallback_model="deepseek-ai/DeepSeek-V4-Pro-0813",
+            ))
+        self.assertEqual(called_models, [
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "deepseek-ai/DeepSeek-V4-Pro-0813",
+        ])
+        self.assertEqual(events[0], ("delta", "ok"))
+
 
 def _patient():
     from app.patient.context import PatientContext

@@ -12,7 +12,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from ..clients.llm_client import NO_THINKING, Role, get_client
+from ..clients.llm_client import NO_THINKING, LLMClient, Role, get_client
 from ..graph import store
 from ..patient.context import PatientContext
 from ..retrieval.traversal import TraversalResult
@@ -277,10 +277,14 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     prompt = _build_answer_prompt(question, patient, traversal, unsupported, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
+    client = get_client(Role.REASONER)
     extra_kwargs = {} if allow_thinking else {
         "extra_body": {**NO_THINKING, "reasoning_effort": "minimal"},
     }
-    for kind, payload in get_client(Role.REASONER).chat_text_stream(
+    if not allow_thinking and isinstance(client, LLMClient) and client.model != "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+        extra_kwargs["model_override"] = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        extra_kwargs["fallback_model"] = client.model
+    for kind, payload in client.chat_text_stream(
         REASONER_SYSTEM, prompt, max_tokens=8_192, **extra_kwargs):
         if kind == "delta":
             parts.append(payload)

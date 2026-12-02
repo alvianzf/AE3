@@ -299,7 +299,9 @@ class LLMClient:
         return text, usage
 
     def chat_text_stream(self, system: str, prompt: str, max_tokens: int = 100_000,
-                         extra_body: dict | None = None):
+                         extra_body: dict | None = None,
+                         model_override: str | None = None,
+                         fallback_model: str | None = None):
         """Same contract as chat_text, but streamed: yields ("delta", text)
         for each chunk as it arrives, then exactly one ("done", usage) at
         the end — same (kind, payload) shape app/retrieval/traversal.py's
@@ -330,11 +332,12 @@ class LLMClient:
         deadline = _time.monotonic() + _STREAM_MAX_SECONDS
         usage = dict(input_tokens=0, output_tokens=0)
         got_answer = False
+        used_model = model_override or self.model
         stream = None
         for attempt in range(2):
             try:
                 stream = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
-                    model=self.model, max_tokens=max_tokens,
+                    model=used_model, max_tokens=max_tokens,
                     messages=[
                         {"role": "system", "content": system},
                         {"role": "user", "content": prompt},
@@ -345,16 +348,33 @@ class LLMClient:
             except APIStatusError as exc:
                 # Nebius returns HTTP 529 ("System is overloaded") on busy
                 # deployments, which the OpenAI SDK does not retry by default.
-                if attempt == 0 and exc.status_code in (429, 500, 502, 503, 504, 529):
-                    _time.sleep(1.0)
-                    continue
+                if exc.status_code in (429, 500, 502, 503, 504, 529):
+                    if attempt == 0:
+                        _time.sleep(1.0)
+                        continue
+                    if fallback_model and fallback_model != used_model:
+                        import logging as _logging
+                        _logging.warning(
+                            "%s (%s) returned HTTP %s after retry — falling back to %s",
+                            used_model, self.role.value, exc.status_code, fallback_model,
+                        )
+                        used_model = fallback_model
+                        stream = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
+                            model=used_model, max_tokens=max_tokens,
+                            messages=[
+                                {"role": "system", "content": system},
+                                {"role": "user", "content": prompt},
+                            ],
+                            extra_body=extra_body, stream=True, stream_options={"include_usage": True},
+                        )
+                        break
                 raise
         try:
             for chunk in stream:
                 if _time.monotonic() > deadline:
                     if not got_answer:
                         raise TimeoutError(
-                            f"{self.model} ({self.role.value}) stream exceeded {_STREAM_MAX_SECONDS}s before emitting answer text"
+                            f"{used_model} ({self.role.value}) stream exceeded {_STREAM_MAX_SECONDS}s before emitting answer text"
                         )
                     break
                 if getattr(chunk, "usage", None):
@@ -375,7 +395,7 @@ class LLMClient:
                     stream.close()
                 except Exception:
                     pass
-        self._record_usage(usage)
+        self._record_usage(usage, model=used_model)
         yield "done", usage
 
     def chat_agentic(self, system: str, prompt: str, tools: list[dict],
@@ -485,17 +505,18 @@ class LLMClient:
         self._record_usage(total_usage)
         return None, trace, total_usage
 
-    def _record_usage(self, usage: dict) -> None:
+    def _record_usage(self, usage: dict, model: str | None = None) -> None:
+        used_model = model or self.model
         inp = usage.get("input_tokens", 0)
         out = usage.get("output_tokens", 0)
         try:
             from app.token_tracker import record_tokens
-            record_tokens(self.role, inp, out, self.model)
+            record_tokens(self.role, inp, out, used_model)
         except Exception:
             pass
         try:
             from app.nebius_budget import record_cost
-            record_cost(self.model, inp, out)
+            record_cost(used_model, inp, out)
         except Exception:
             pass
 
