@@ -2,15 +2,16 @@
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { replaceState } from '$app/navigation';
-	import { get, post } from '$lib/api';
+	import { get, post, put } from '$lib/api';
 	import { streamConsult, type RetrievalMode } from '$lib/consultStream';
+	import { streamDocumentDraft } from '$lib/documentStream';
 	import { toast } from '$lib/stores/toast';
 	import TextField from '$lib/components/TextField.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Chip from '$lib/components/Chip.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
-	import { renderAnswerHtml } from '$lib/markdown';
+	import { renderAnswerHtml, resolveCitationsForDocument } from '$lib/markdown';
 	import DocumentPane from '$lib/components/consult/DocumentPane.svelte';
 
 	let { data } = $props();
@@ -202,14 +203,40 @@
 		}
 	}
 
+	let autoRedrafting = $state<Record<string, boolean>>({ clinician_note: false, client_report: false });
 	// Set by DocumentPane (bind:dirty) while unsaved manual edits exist.
-	// Per-turn automatic redrafting of both documents was removed (2026-12-02)
-	// because firing 2 full Role.REASONER + Checker streams after every chat
-	// turn saturated the single backend worker and LLM concurrency right as
-	// the practitioner asked follow-up questions; DocumentPane instead
-	// highlights its one-click "Update from chat" / "Regenerate" button
-	// whenever new turns exist.
 	let docDirty = $state(false);
+	async function autoRedraftDocument(kind: 'clinician_note' | 'client_report') {
+		if (!sessionId || autoRedrafting[kind] || (kind === docKind && docDirty) || documents[kind]?.status === 'final') return;
+		autoRedrafting[kind] = true;
+		try {
+			let text = '';
+			let sources: any[] = [];
+			for await (const ev of streamDocumentDraft(clientId, sessionId, kind)) {
+				if (ev.event === 'result') {
+					text = ev.text;
+					sources = ev.sources;
+				}
+			}
+			if (!text) return;
+			const html = resolveCitationsForDocument(text, sources);
+			const saved = await put(
+				fetch,
+				`/me/clients/${clientId}/sessions/${sessionId}/documents/${kind}`,
+				{ content: html, status: documents[kind]?.status ?? 'draft' }
+			);
+			documents[kind] = saved;
+		} catch {
+			/* best-effort — practitioner can still click Update from chat / Regenerate. */
+		} finally {
+			autoRedrafting[kind] = false;
+		}
+	}
+
+	function autoRedraftBothDocuments() {
+		void autoRedraftDocument('clinician_note');
+		void autoRedraftDocument('client_report');
+	}
 
 	async function selectClient(id: string) {
 		if (asking || clientId === id) return;
@@ -464,6 +491,7 @@
 			if (sessionId) {
 				await loadSession(sessionId);
 				if (turns.length > priorTurnCount) {
+					void autoRedraftBothDocuments();
 					return;
 				}
 			} else {
@@ -471,6 +499,7 @@
 				const found = sessions.find((s) => !priorSessionIds.has(s.id));
 				if (found) {
 					await loadSession(found.id);
+					void autoRedraftBothDocuments();
 					return;
 				}
 			}
@@ -572,6 +601,7 @@
 					streamingThinking = '';
 					turns = [...turns, { question: askedQuestion, asked_at: askedAt, answered_at: new Date().toISOString(), ...ev }];
 					loadSessions(clientId);
+					void autoRedraftBothDocuments();
 				} else if (ev.event === 'error') {
 					gotError = true;
 					streamingAnswer = '';
