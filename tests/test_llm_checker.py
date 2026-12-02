@@ -101,19 +101,43 @@ class SurgicalReviseAndRetryTests(unittest.TestCase):
         self.assertEqual(call_kwargs.get("extra_body"), NO_THINKING)
         self.assertEqual(revised.text, "Ferritin is 18 ng/mL [1].")
 
-    def test_llm_clients_disable_sdk_max_retries(self):
+    def test_chat_json_disables_sdk_retry_for_its_own_call_only(self):
         """Found live, 2026-12-02: SDK default max_retries=2 multiplied
-        chat_json()'s 2-attempt loop into 6x20s = 123s stalls."""
+        chat_json()'s own 2-attempt loop into 6x the per-call timeout.
+        Fixed once at the client level (max_retries=0 in the constructor),
+        which also silently disabled the SDK's retry for chat_text/
+        chat_text_stream — neither has a retry loop of its own, and the
+        Reasoner's one-shot streaming answer depends on the SDK's retry
+        to survive a transient blip. Found live again, same day: a
+        Consult request failed outright with "The AI service is
+        temporarily unavailable" where it previously would have silently
+        retried and succeeded. Fix: scope max_retries=0 to chat_json()'s
+        own call only, leave the client-level default alone."""
         from app.clients.anthropic_client import AnthropicLLMClient
         from app.clients.llm_client import LLMClient, Role
 
-        with patch("app.clients.llm_client.OpenAI") as mock_openai, \
-                patch("app.clients.anthropic_client.Anthropic") as mock_anthropic:
-            LLMClient(Role.ANSWER_ENGINE)
-            AnthropicLLMClient(Role.ANSWER_ENGINE, "claude-haiku-4-5-20251001")
+        schema = {"type": "object", "properties": {}, "additionalProperties": False, "required": []}
 
-        self.assertEqual(mock_openai.call_args.kwargs.get("max_retries"), 0)
-        self.assertEqual(mock_anthropic.call_args.kwargs.get("max_retries"), 0)
+        with patch("app.clients.llm_client.OpenAI") as mock_openai, \
+                patch("app.clients.llm_client.LLMClient._check_budget"):
+            client = LLMClient(Role.ANSWER_ENGINE)
+            self.assertNotIn("max_retries", mock_openai.call_args.kwargs)
+            try:
+                client.chat_json("sys", "prompt", schema)
+            except Exception:
+                pass  # the mocked response isn't real JSON — only with_options' call matters here
+            with_options_kwargs = mock_openai.return_value.with_options.call_args.kwargs
+            self.assertEqual(with_options_kwargs.get("max_retries"), 0)
+
+        with patch("app.clients.anthropic_client.Anthropic") as mock_anthropic:
+            anthropic_client = AnthropicLLMClient(Role.ANSWER_ENGINE, "claude-haiku-4-5-20251001")
+            self.assertNotIn("max_retries", mock_anthropic.call_args.kwargs)
+            try:
+                anthropic_client.chat_json("sys", "prompt", schema)
+            except Exception:
+                pass
+            with_options_kwargs = mock_anthropic.return_value.with_options.call_args.kwargs
+            self.assertEqual(with_options_kwargs.get("max_retries"), 0)
 
 
 if __name__ == "__main__":

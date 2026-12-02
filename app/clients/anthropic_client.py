@@ -73,12 +73,7 @@ class AnthropicLLMClient:
     def __init__(self, role, model: str):
         self.role = role
         self.model = model
-        # max_retries=0: same reasoning as llm_client.LLMClient — the SDK's
-        # default max_retries=2 triples every timeout when combined with
-        # chat_json()'s own retry.
-        self._client = Anthropic(
-            api_key=cfg.anthropic_api_key, timeout=_CHAT_TIMEOUT_SECONDS, max_retries=0
-        )
+        self._client = Anthropic(api_key=cfg.anthropic_api_key, timeout=_CHAT_TIMEOUT_SECONDS)
 
     def _clamp(self, max_tokens: int) -> int:
         cap = _MAX_OUTPUT_TOKENS.get(self.model)
@@ -110,7 +105,17 @@ class AnthropicLLMClient:
 
         def _attempt():
             try:
-                response = self._client.with_options(timeout=timeout).messages.create(
+                # max_retries=0, scoped to this call only — same reasoning
+                # as llm_client.LLMClient.chat_json(): the SDK's own retries
+                # would silently multiply this function's own 2-attempt
+                # loop below. Left at the SDK default everywhere else
+                # (chat_text/chat_text_stream, used by the Reasoner, have
+                # no retry loop of their own and depend on it) — found
+                # live, 2026-12-02, after setting this at the client level
+                # instead made a transient blip on the Reasoner's one-shot
+                # streaming call fail outright instead of the SDK silently
+                # retrying it.
+                response = self._client.with_options(timeout=timeout, max_retries=0).messages.create(
                     model=self.model,
                     max_tokens=self._clamp(max_tokens),
                     system=_cacheable_system(system),

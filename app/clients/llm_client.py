@@ -155,12 +155,7 @@ class LLMClient:
         self.role = role
         self._rc = _role_config(role)
         self.model = self._rc.model
-        # max_retries=0: OpenAI's default is 2 (3 attempts per call), which
-        # silently multiplied chat_json()'s own 2-attempt loop into 6x the
-        # per-call timeout — turning a 20s _FAST_TIMEOUT_SECONDS ceiling into
-        # a 123s stall per hop (found live, 2026-12-02). Retry policy lives
-        # explicitly in chat_json() below, never hidden inside the SDK.
-        self._client = OpenAI(base_url=self._rc.base_url, api_key=self._rc.api_key, max_retries=0)
+        self._client = OpenAI(base_url=self._rc.base_url, api_key=self._rc.api_key)
 
     @staticmethod
     def _check_budget() -> None:
@@ -208,7 +203,22 @@ class LLMClient:
         timeout = _FAST_TIMEOUT_SECONDS if self.role in _FAST_TIMEOUT_ROLES else _CHAT_TIMEOUT_SECONDS
 
         def _call():
-            response = self._client.with_options(timeout=timeout).chat.completions.create(
+            # max_retries=0, scoped to this call only — the SDK's own
+            # default (2 retries, 3 attempts) was silently multiplying
+            # chat_json()'s own 2-attempt loop below into 6x the per-call
+            # timeout, turning a 20s _FAST_TIMEOUT_SECONDS ceiling into a
+            # 123s stall per hop (found live, 2026-12-02). A client-level
+            # max_retries=0 fixed that but also disabled the SDK's retry
+            # for chat_text_stream/chat_text/the tool-calling loop below,
+            # none of which have a compensating retry of their own — the
+            # Reasoner's one-shot streaming answer call then failed
+            # outright on the first transient blip instead of the SDK
+            # silently retrying it, surfacing as "The AI service is
+            # temporarily unavailable" for what used to be invisible
+            # (found live again, same day, investigating that error).
+            # Scoping the override to just this call fixes the stacking
+            # bug without taking away every other call's retry safety net.
+            response = self._client.with_options(timeout=timeout, max_retries=0).chat.completions.create(
                 model=self.model,
                 max_tokens=max_tokens,
                 messages=[

@@ -3774,7 +3774,13 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                             logging.warning("surgical checker revision failed, falling back to strip: %s", exc)
                     if verdict["unsupported"]:
                         answer_text = _strip_unsupported(answer_text, verdict["unsupported"])
-        except openai.APIError:
+        except openai.APIError as exc:
+            # Found live, 2026-12-02: this branch never logged the actual
+            # exception, so a real Nebius/Anthropic failure here (a
+            # transient blip, a rate limit, an auth problem) was
+            # completely invisible in production logs — just a generic
+            # frontend message with nothing to grep for afterward.
+            logging.warning("consult stream hit an openai.APIError for practitioner %s: %s", practitioner_id, exc)
             yield _sse({"event": "error",
                        "message": "The AI service is temporarily unavailable. Try again shortly."})
             return
@@ -4041,7 +4047,10 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                 yield _sse(_timed_done({"event": "agent_done", "agent": "checker", **verdict["usage"]}, t0))
                 if verdict["unsupported"]:
                     answer_text = _strip_unsupported(answer_text, verdict["unsupported"])
-        except openai.APIError:
+        except openai.APIError as exc:
+            # Same reasoning as the consult route's identical branch — this
+            # never logged the real exception before (found live, 2026-12-02).
+            logging.warning("library chat hit an openai.APIError for practitioner %s: %s", practitioner_id, exc)
             yield _sse({"event": "error",
                        "message": "The AI service is temporarily unavailable. Try again shortly."})
             return
@@ -4441,7 +4450,10 @@ def me_draft_document(client_id: str, session_id: str, kind: str, body: Document
                        "duration_s": round(time.monotonic() - t0, 2), **verdict["usage"]})
             if verdict["unsupported"]:
                 text = _strip_unsupported(text, verdict["unsupported"])
-        except openai.APIError:
+        except openai.APIError as exc:
+            # Same reasoning as the consult route's identical branch — this
+            # never logged the real exception before (found live, 2026-12-02).
+            logging.warning("document draft stream hit an openai.APIError for practitioner %s: %s", practitioner_id, exc)
             yield _sse({"event": "error",
                        "message": "The AI service is temporarily unavailable. Try again shortly."})
             return
