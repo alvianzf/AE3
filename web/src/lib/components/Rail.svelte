@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { post } from '$lib/api';
+	import { askLibrary } from '$lib/stores/askLibrary.svelte';
 	import BrandMark from './BrandMark.svelte';
 	import Icon from './Icon.svelte';
 	import LeafField from './LeafField.svelte';
@@ -112,6 +113,7 @@
 	async function logout(e: Event) {
 		e.preventDefault();
 		if (drawerOpen) closeDrawer();
+		askLibrary.reset();
 		await post(fetch, '/auth/logout').catch(() => {});
 		goto('/login', { invalidateAll: true });
 	}

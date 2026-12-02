@@ -55,6 +55,27 @@ function close() {
 	expanded = false;
 }
 
+// Found live, 2026-12-02: this store is module-level state (deliberately,
+// per the top-of-file comment — so the Rail button and dashboard card
+// share one conversation), which also means it survives a logout. The
+// Rail's logout only does a client-side `goto()`, not a full page
+// reload, so `turns`/`loadedHistory` stayed in memory across accounts —
+// a superadmin logging out and into a different admin account saw the
+// first account's "Ask the Library" history until a hard refresh.
+// Called from Rail.svelte's logout handler, before navigating away.
+function reset() {
+	turns = [];
+	loadedHistory = false;
+	question = '';
+	asking = false;
+	expanded = false;
+	steps = [];
+	streamingAnswer = '';
+	streamingThinking = '';
+	abortController?.abort();
+	abortController = null;
+}
+
 function useExample(text: string) {
 	question = text;
 }
@@ -127,5 +148,6 @@ export const askLibrary = {
 	open,
 	close,
 	useExample,
-	ask
+	ask,
+	reset
 };
