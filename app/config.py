@@ -105,7 +105,7 @@ class Config:
     # instead. Defaults to the same model already proven fast and
     # reliable for batched strict-JSON judgments (traversal.py's
     # relevance judge uses it too).
-    checker_llm_model = os.getenv("CHECKER_LLM_MODEL", "Qwen/Qwen3-30B-A3B-Instruct-2507")
+    checker_llm_model = os.getenv("CHECKER_LLM_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
     checker_llm_base_url = os.getenv("CHECKER_LLM_BASE_URL", nebius_base_url)
     checker_llm_api_key = os.getenv("CHECKER_LLM_API_KEY", nebius_api_key)
     # Qwen3-Embedding-8B's real output dimension is unconfirmed here
