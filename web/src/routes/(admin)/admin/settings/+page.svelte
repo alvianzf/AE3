@@ -117,8 +117,16 @@
 		const out = agents.reduce((acc: number, a: any) => acc + (a.output_tokens || 0), 0);
 		const tot = agents.reduce((acc: number, a: any) => acc + (a.total_tokens || 0), 0);
 		const calls = agents.reduce((acc: number, a: any) => acc + (a.calls || 0), 0);
-		return { input_tokens: inp, output_tokens: out, total_tokens: tot, calls };
+		const cost_usd = agents.reduce((acc: number, a: any) => acc + (a.cost_usd || 0), 0);
+		return { input_tokens: inp, output_tokens: out, total_tokens: tot, calls, cost_usd };
 	});
+	const models = $derived<any[]>(usage?.models ?? []);
+
+	function formatUsd(v: number | undefined | null): string {
+		const n = Number(v ?? 0);
+		if (!Number.isFinite(n) || n <= 0) return '$0.0000';
+		return n >= 1 ? `$${n.toFixed(2)}` : `$${n.toFixed(4)}`;
+	}
 
 	// Toggle state for Table vs Graph view
 	let agentViewMode = $state<'table' | 'graph'>('table');
@@ -260,6 +268,9 @@
 							<th class="num">Prompt (in)</th>
 							<th class="num">Output</th>
 							<th class="num">Total tokens</th>
+							<th class="num">Avg / run</th>
+							<th class="num">Last run</th>
+							<th class="num">Spend ($)</th>
 							<th style="min-width: 110px;">Usage share</th>
 							<th class="num">Calls</th>
 							<th>Status</th>
@@ -292,6 +303,13 @@
 								<td class="num font-mono">{a.input_tokens.toLocaleString()}</td>
 								<td class="num font-mono">{a.output_tokens.toLocaleString()}</td>
 								<td class="num font-mono font-bold">{a.total_tokens.toLocaleString()}</td>
+								<td class="num font-mono" title="Average tokens & cost per real call in this session">
+									{a.real_calls ? `${Math.round(a.avg_tokens_per_call ?? 0).toLocaleString()} · ${formatUsd(a.avg_cost_usd)}` : '—'}
+								</td>
+								<td class="num font-mono" title="Last invocation: {a.last_input_tokens ?? 0} in / {a.last_output_tokens ?? 0} out">
+									{a.last_total_tokens ? `${a.last_total_tokens.toLocaleString()} · ${formatUsd(a.last_cost_usd)}` : '—'}
+								</td>
+								<td class="num font-mono font-bold">{formatUsd(a.cost_usd)}</td>
 								<td>
 									<div class="share-cell">
 										<div class="share-bar-bg">
@@ -319,6 +337,9 @@
 							<td class="num font-mono"><strong>{totals.input_tokens.toLocaleString()}</strong></td>
 							<td class="num font-mono"><strong>{totals.output_tokens.toLocaleString()}</strong></td>
 							<td class="num font-mono"><strong>{totals.total_tokens.toLocaleString()}</strong></td>
+							<td class="num">—</td>
+							<td class="num">—</td>
+							<td class="num font-mono"><strong>{formatUsd(totals.cost_usd)}</strong></td>
 							<td><strong>100%</strong></td>
 							<td class="num font-mono"><strong>{totals.calls}</strong></td>
 							<td><Chip tone="ok">all active</Chip></td>
@@ -532,6 +553,63 @@
 				<button type="button" class="budget-save-btn" onclick={saveBalance} disabled={savingBalance}>
 					{savingBalance ? 'Saving…' : 'Update balance'}
 				</button>
+			</div>
+		</section>
+
+		<!-- Superadmin Model Cost & Consumption Breakdown -->
+		<section class="block">
+			<div class="block-head">
+				<span class="block-ico"><Icon name="grid" size={16} /></span>
+				<div>
+					<h2>Cost &amp; Token Breakdown by Model</h2>
+					<p class="section-sub">Per-model USD spend, average cost &amp; tokens per run, and last run consumption across subagents.</p>
+				</div>
+			</div>
+			<div class="table-wrap">
+				<table class="agent-table">
+					<thead>
+						<tr>
+							<th>Model</th>
+							<th>Subagents</th>
+							<th class="num">Rate ($/1M in / out)</th>
+							<th class="num">Calls</th>
+							<th class="num">Total tokens</th>
+							<th class="num">Avg / run (tok · $)</th>
+							<th class="num">Last run (tok · $)</th>
+							<th class="num">Total spend ($)</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each models as m (m.model)}
+							<tr>
+								<td><code class="model-badge" title={m.model}>{m.model}</code></td>
+								<td>{(m.roles ?? []).join(', ') || '—'}</td>
+								<td class="num font-mono">
+									{m.input_rate_per_1m || m.output_rate_per_1m ? `$${m.input_rate_per_1m} / $${m.output_rate_per_1m}` : 'Local / N/A'}
+								</td>
+								<td class="num font-mono">{m.calls}</td>
+								<td class="num font-mono">{(m.total_tokens ?? 0).toLocaleString()}</td>
+								<td class="num font-mono">
+									{m.calls ? `${Math.round(m.avg_tokens_per_call ?? 0).toLocaleString()} · ${formatUsd(m.avg_cost_usd)}` : '—'}
+								</td>
+								<td class="num font-mono" title={m.last_role ? `Last subagent: ${m.last_role}` : ''}>
+									{m.last_total_tokens ? `${m.last_total_tokens.toLocaleString()} · ${formatUsd(m.last_cost_usd)}` : '—'}
+								</td>
+								<td class="num font-mono font-bold">{formatUsd(m.cost_usd)}</td>
+							</tr>
+						{/each}
+					</tbody>
+					<tfoot>
+						<tr>
+							<td colspan="3"><strong>Total across all models</strong></td>
+							<td class="num font-mono"><strong>{models.reduce((acc, m) => acc + (m.calls || 0), 0)}</strong></td>
+							<td class="num font-mono"><strong>{models.reduce((acc, m) => acc + (m.total_tokens || 0), 0).toLocaleString()}</strong></td>
+							<td class="num">—</td>
+							<td class="num">—</td>
+							<td class="num font-mono"><strong>{formatUsd(models.reduce((acc, m) => acc + (m.cost_usd || 0), 0))}</strong></td>
+						</tr>
+					</tfoot>
+				</table>
 			</div>
 		</section>
 	{/if}

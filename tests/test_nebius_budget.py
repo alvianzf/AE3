@@ -115,6 +115,19 @@ class SetBalanceTests(NebiusBudgetTestCase):
         with self.assertRaises(ValueError):
             nebius_budget.set_balance(-5.0)
 
+    def test_token_tracker_per_model_and_subagent_costs(self):
+        from app import token_tracker
+        token_tracker.record_tokens("reasoner", 10_000, 2_000, "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+        data = token_tracker.get_agent_models_and_tokens()
+        reasoner = next(a for a in data["agents"] if a["role"] == "reasoner")
+        self.assertGreater(reasoner["cost_usd"], 0.0)
+        self.assertEqual(reasoner["last_total_tokens"], 12_000)
+        self.assertGreater(reasoner["avg_tokens_per_call"], 0.0)
+        model_row = next(m for m in data["models"] if m["model"] == "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+        self.assertEqual(model_row["last_total_tokens"], 12_000)
+        self.assertGreater(model_row["cost_usd"], 0.0)
+        self.assertIn("Reasoner", model_row["roles"])
+
 
 if __name__ == "__main__":
     unittest.main()

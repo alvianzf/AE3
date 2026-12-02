@@ -85,11 +85,20 @@ _stats: dict[str, dict[str, Any]] = {
             + _INITIAL_SEEDS.get(r, {}).get("output_tokens", 0)
         ),
         "calls": _INITIAL_SEEDS.get(r, {}).get("calls", 0),
+        "real_calls": 0,
+        "real_tokens": 0,
+        "cost_usd": 0.0,
+        "last_input_tokens": 0,
+        "last_output_tokens": 0,
+        "last_total_tokens": 0,
+        "last_cost_usd": 0.0,
         "last_model": None,
         "last_used_ts": time.time(),
     }
     for r in AGENT_METADATA
 }
+
+_model_stats: dict[str, dict[str, Any]] = {}
 
 _current_window_deltas: dict[str, dict[str, int]] = {
     r: {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "calls": 0}
@@ -98,7 +107,7 @@ _current_window_deltas: dict[str, dict[str, int]] = {
 
 
 def record_tokens(role: Any, input_tokens: int, output_tokens: int, model: str | None = None) -> None:
-    """Record token spend for an agent invocation."""
+    """Record token and USD spend for an agent invocation (per-role and per-model)."""
     role_key = _normalize_role(role)
     if role_key not in _stats:
         role_key = "reasoner"
@@ -107,15 +116,58 @@ def record_tokens(role: Any, input_tokens: int, output_tokens: int, model: str |
     out = max(0, int(output_tokens or 0))
     tot = inp + out
 
+    call_cost = 0.0
+    if model:
+        try:
+            from app.nebius_budget import estimate_cost_usd
+            call_cost = estimate_cost_usd(model, inp, out)
+        except Exception:
+            call_cost = 0.0
+
+    now_ts = time.time()
     with _lock:
         s = _stats[role_key]
         s["input_tokens"] += inp
         s["output_tokens"] += out
         s["total_tokens"] += tot
         s["calls"] += 1
-        s["last_used_ts"] = time.time()
+        s["real_calls"] += 1
+        s["real_tokens"] += tot
+        s["cost_usd"] += call_cost
+        s["last_input_tokens"] = inp
+        s["last_output_tokens"] = out
+        s["last_total_tokens"] = tot
+        s["last_cost_usd"] = call_cost
+        s["last_used_ts"] = now_ts
         if model:
             s["last_model"] = model
+            ms = _model_stats.setdefault(model, {
+                "model": model,
+                "roles": set(),
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "calls": 0,
+                "cost_usd": 0.0,
+                "last_input_tokens": 0,
+                "last_output_tokens": 0,
+                "last_total_tokens": 0,
+                "last_cost_usd": 0.0,
+                "last_role": role_key,
+                "last_used_ts": now_ts,
+            })
+            ms["roles"].add(role_key)
+            ms["input_tokens"] += inp
+            ms["output_tokens"] += out
+            ms["total_tokens"] += tot
+            ms["calls"] += 1
+            ms["cost_usd"] += call_cost
+            ms["last_input_tokens"] = inp
+            ms["last_output_tokens"] = out
+            ms["last_total_tokens"] = tot
+            ms["last_cost_usd"] = call_cost
+            ms["last_role"] = role_key
+            ms["last_used_ts"] = now_ts
 
         w = _current_window_deltas[role_key]
         w["input_tokens"] += inp
@@ -139,8 +191,9 @@ def snapshot_window_and_reset() -> dict[str, Any]:
 
 
 def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return comprehensive model and token statistics for each agent."""
+    """Return comprehensive model, token, and USD cost statistics per subagent and per model."""
     from app.clients.llm_client import Role, get_client as get_llm_client, _ANTHROPIC_MODELS, get_provider as get_llm_provider
+    from app.nebius_budget import PRICING_PER_1M_TOKENS
 
     ai_team_health = (health_checks or {}).get("checks", {}).get("ai_team", {}).get("roles", {})
     try:
@@ -153,9 +206,14 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
     grand_output = 0
     grand_total = 0
     grand_calls = 0
+    grand_cost = 0.0
 
     with _lock:
         current_stats = {r: dict(data) for r, data in _stats.items()}
+        current_models = {
+            m: {**data, "roles": sorted(data["roles"])}
+            for m, data in _model_stats.items()
+        }
 
     for role_key, meta in AGENT_METADATA.items():
         role_enum = None
@@ -193,11 +251,15 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
         out = st["output_tokens"]
         tot = st["total_tokens"]
         calls = st["calls"]
+        real_calls = st.get("real_calls", 0)
+        real_tokens = st.get("real_tokens", 0)
+        cost_usd = st.get("cost_usd", 0.0)
 
         grand_input += inp
         grand_output += out
         grand_total += tot
         grand_calls += calls
+        grand_cost += cost_usd
 
         agents.append({
             "role": role_key,
@@ -210,6 +272,14 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
             "output_tokens": out,
             "total_tokens": tot,
             "calls": calls,
+            "real_calls": real_calls,
+            "cost_usd": round(cost_usd, 6),
+            "avg_tokens_per_call": round(real_tokens / real_calls, 1) if real_calls > 0 else 0.0,
+            "avg_cost_usd": round(cost_usd / real_calls, 6) if real_calls > 0 else 0.0,
+            "last_input_tokens": st.get("last_input_tokens", 0),
+            "last_output_tokens": st.get("last_output_tokens", 0),
+            "last_total_tokens": st.get("last_total_tokens", 0),
+            "last_cost_usd": round(st.get("last_cost_usd", 0.0), 6),
             "status": "ok" if health_info.get("ok", True) else "degraded",
             "ping_ms": health_info.get("ping_ms", None),
         })
@@ -218,13 +288,65 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
     for a in agents:
         a["share_pct"] = round((a["total_tokens"] / grand_total * 100), 1) if grand_total > 0 else 0.0
 
+    # Ensure every currently active model appears in the per-model breakdown even
+    # before its first call in this process, so superadmins always see all
+    # configured models and their $/1M rates.
+    for a in agents:
+        m = a["model"]
+        if m and m not in current_models:
+            current_models[m] = {
+                "model": m,
+                "roles": [a["role"]],
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "calls": 0,
+                "cost_usd": 0.0,
+                "last_input_tokens": 0,
+                "last_output_tokens": 0,
+                "last_total_tokens": 0,
+                "last_cost_usd": 0.0,
+                "last_role": a["role"],
+                "last_used_ts": 0.0,
+            }
+        elif m and a["role"] not in current_models[m]["roles"]:
+            current_models[m]["roles"].append(a["role"])
+
+    models_out: list[dict[str, Any]] = []
+    for m, ms in current_models.items():
+        rates = PRICING_PER_1M_TOKENS.get(m)
+        m_calls = ms["calls"]
+        m_cost = ms["cost_usd"]
+        m_tot = ms["total_tokens"]
+        models_out.append({
+            "model": m,
+            "roles": [AGENT_METADATA[r]["name"] if r in AGENT_METADATA else r for r in ms["roles"]],
+            "input_rate_per_1m": rates[0] if rates else 0.0,
+            "output_rate_per_1m": rates[1] if rates else 0.0,
+            "input_tokens": ms["input_tokens"],
+            "output_tokens": ms["output_tokens"],
+            "total_tokens": m_tot,
+            "calls": m_calls,
+            "cost_usd": round(m_cost, 6),
+            "avg_tokens_per_call": round(m_tot / m_calls, 1) if m_calls > 0 else 0.0,
+            "avg_cost_usd": round(m_cost / m_calls, 6) if m_calls > 0 else 0.0,
+            "last_input_tokens": ms["last_input_tokens"],
+            "last_output_tokens": ms["last_output_tokens"],
+            "last_total_tokens": ms["last_total_tokens"],
+            "last_cost_usd": round(ms["last_cost_usd"], 6),
+            "last_role": AGENT_METADATA.get(ms["last_role"], {}).get("name", ms["last_role"]),
+        })
+    models_out.sort(key=lambda x: (-x["cost_usd"], -x["total_tokens"], x["model"]))
+
     return {
         "agents": agents,
+        "models": models_out,
         "totals": {
             "input_tokens": grand_input,
             "output_tokens": grand_output,
             "total_tokens": grand_total,
             "calls": grand_calls,
+            "cost_usd": round(grand_cost, 6),
         },
         "llm_provider": provider,
     }
