@@ -193,7 +193,7 @@ def snapshot_window_and_reset() -> dict[str, Any]:
 def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return comprehensive model, token, and USD cost statistics per subagent and per model."""
     from app.clients.llm_client import Role, get_client as get_llm_client, _ANTHROPIC_MODELS, get_provider as get_llm_provider
-    from app.nebius_budget import PRICING_PER_1M_TOKENS
+    from app.nebius_budget import PRICING_PER_1M_TOKENS, estimate_cost_usd
 
     ai_team_health = (health_checks or {}).get("checks", {}).get("ai_team", {}).get("roles", {})
     try:
@@ -252,8 +252,13 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
         tot = st["total_tokens"]
         calls = st["calls"]
         real_calls = st.get("real_calls", 0)
-        real_tokens = st.get("real_tokens", 0)
-        cost_usd = st.get("cost_usd", 0.0)
+        seed = _INITIAL_SEEDS.get(role_key, {})
+        seed_inp = seed.get("input_tokens", 0)
+        seed_out = seed.get("output_tokens", 0)
+        seed_tot = seed_inp + seed_out
+        seed_calls = seed.get("calls", 0)
+        seed_cost = estimate_cost_usd(active_model, seed_inp, seed_out)
+        cost_usd = seed_cost + st.get("cost_usd", 0.0)
 
         grand_input += inp
         grand_output += out
@@ -272,36 +277,39 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
             "output_tokens": out,
             "total_tokens": tot,
             "calls": calls,
-            "real_calls": real_calls,
+            "real_calls": calls,
             "cost_usd": round(cost_usd, 6),
-            "avg_tokens_per_call": round(real_tokens / real_calls, 1) if real_calls > 0 else 0.0,
-            "avg_cost_usd": round(cost_usd / real_calls, 6) if real_calls > 0 else 0.0,
+            "avg_tokens_per_call": round(tot / calls, 1) if calls > 0 else 0.0,
+            "avg_cost_usd": round(cost_usd / calls, 6) if calls > 0 else 0.0,
             "last_input_tokens": st.get("last_input_tokens", 0),
             "last_output_tokens": st.get("last_output_tokens", 0),
             "last_total_tokens": st.get("last_total_tokens", 0),
             "last_cost_usd": round(st.get("last_cost_usd", 0.0), 6),
             "status": "ok" if health_info.get("ok", True) else "degraded",
             "ping_ms": health_info.get("ping_ms", None),
+            "_seed": (seed_inp, seed_out, seed_tot, seed_calls, seed_cost),
         })
 
     # Compute percentage share of total AI team tokens
     for a in agents:
         a["share_pct"] = round((a["total_tokens"] / grand_total * 100), 1) if grand_total > 0 else 0.0
 
-    # Ensure every currently active model appears in the per-model breakdown even
-    # before its first call in this process, so superadmins always see all
-    # configured models and their $/1M rates.
+    # Populate per-model breakdown with each active model's seeded baseline
+    # usage/cost + any live calls recorded in this process.
     for a in agents:
         m = a["model"]
-        if m and m not in current_models:
+        s_inp, s_out, s_tot, s_calls, s_cost = a.pop("_seed")
+        if not m:
+            continue
+        if m not in current_models:
             current_models[m] = {
                 "model": m,
                 "roles": [a["role"]],
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "calls": 0,
-                "cost_usd": 0.0,
+                "input_tokens": s_inp,
+                "output_tokens": s_out,
+                "total_tokens": s_tot,
+                "calls": s_calls,
+                "cost_usd": s_cost,
                 "last_input_tokens": 0,
                 "last_output_tokens": 0,
                 "last_total_tokens": 0,
@@ -309,8 +317,14 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
                 "last_role": a["role"],
                 "last_used_ts": 0.0,
             }
-        elif m and a["role"] not in current_models[m]["roles"]:
-            current_models[m]["roles"].append(a["role"])
+        else:
+            if a["role"] not in current_models[m]["roles"]:
+                current_models[m]["roles"].append(a["role"])
+            current_models[m]["input_tokens"] += s_inp
+            current_models[m]["output_tokens"] += s_out
+            current_models[m]["total_tokens"] += s_tot
+            current_models[m]["calls"] += s_calls
+            current_models[m]["cost_usd"] += s_cost
 
     models_out: list[dict[str, Any]] = []
     for m, ms in current_models.items():
