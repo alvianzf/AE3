@@ -200,6 +200,17 @@ def _node_text(node: dict) -> str:
 _ZERO_USAGE = {"input_tokens": 0, "output_tokens": 0}
 
 
+_PATIENT_DOC_SPLIT = re.compile(r"(?=--- from )")
+
+
+def _split_patient_context(patient_context_text: str) -> list[str]:
+    """Split `patient_context_text` by `--- from <filename> ---` boundaries
+    so each uploaded lab/document section becomes its own [E#] passage
+    rather than one giant 13k+ char wall of text."""
+    trimmed = patient_context_text[:_MAX_PATIENT_CONTEXT_CHARS]
+    return [p.strip() for p in _PATIENT_DOC_SPLIT.split(trimmed) if p.strip()]
+
+
 def check(question: str, reasoned: ReasonedAnswer, patient_context_text: str) -> dict:
     """Same contract as app/reasoning/checker.py's check(), plus a
     `usage` key (real token spend — this call costs real tokens, unlike
@@ -218,7 +229,7 @@ def check(question: str, reasoned: ReasonedAnswer, patient_context_text: str) ->
     relevant_citations = _cited_citations(reasoned.text, reasoned.citations)
     evidence_texts = [_node_text(n) for n in relevant_citations]
     if patient_context_text:
-        evidence_texts.append(patient_context_text[:_MAX_PATIENT_CONTEXT_CHARS])
+        evidence_texts.extend(_split_patient_context(patient_context_text))
     evidence_block = "\n".join(f"[E{i}] {t}" for i, t in enumerate(evidence_texts))
     sentence_block = "\n".join(f"[{i}] {s}" for i, s in enumerate(sentences))
     prompt = f"Evidence:\n{evidence_block}\n\nAnswer sentences to check:\n{sentence_block}"
