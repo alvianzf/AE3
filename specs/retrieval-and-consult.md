@@ -164,10 +164,17 @@ separately below):
    when the frontier goes empty (`frontier_empty`, the primary/intended
    stop) or neighbors run out (`no_new_candidates`); `max_depth`
    (default 5, `cfg.traversal_max_depth`) is a circuit breaker, not the
-   primary stopping logic. `retrieve_streaming()` yields a `HopProgress`
-   after every hop so the SSE stream can report "hop 3 of 5, judged 18
-   candidates" instead of sitting silent for the 80-100s+ a broad
-   question can legitimately take.
+   primary stopping logic. `retrieve_streaming()` yields a `HopStart`
+   (`checking_labels` — the candidate titles about to be judged) right
+   before each hop's relevance-judgment call, and a `HopProgress`
+   (`kept_labels` alongside the existing counts) once it finishes —
+   found live, 2026-12-01: a hop's judging call is a real 60-100s+
+   round trip, and a bare "hop 3 of 5, judged 18 candidates" with no
+   titles gave the practitioner nothing concrete to read while it ran.
+   `app/main.py` reports both as `agent_progress` SSE events so the UI
+   can show which sources are being checked, not just a count, instead
+   of sitting silent for the 80-100s+ a broad question can legitimately
+   take.
 
    Grade and a practitioner's own per-document weight
    (`vault.get_source_weights`) never *exclude* a candidate from seeding
@@ -313,6 +320,21 @@ reintroducing a recall gap. Run it with
 (production, via the disposable-script-over-SSH pattern, or a staging
 DB); exits 1 if any case's expected document never surfaces.
 
+**`Role.ANSWER_ENGINE` model choice matters a lot here — hidden
+chain-of-thought is a real trap.** Found live, 2026-12-01/02:
+`zai-org/GLM-5.3-Flash` and `moonshotai/Kimi-K3` both run hidden
+chain-of-thought by default on this Nebius account, and no `extra_body`
+shape tried (`thinking.disabled`, `chat_template_kwargs.enable_thinking`,
+top-level `enable_thinking`) turns it off — `general_lookup`'s full
+pipeline cost 80s on GLM-5.3-Flash for what should be a handful of
+fast, structured calls (decompose/form-query/rerank/hop-judge are all
+`Role.ANSWER_ENGINE`). `RETRIEVAL_MODEL` and `CHECKER_LLM_MODEL` are
+on `Qwen/Qwen3-30B-A3B-Instruct-2507` (confirmed zero hidden reasoning,
+~0.2-0.3s/call) for this reason — an explicit "-Instruct" checkpoint,
+not a thinking-capable one. `REASONER_MODEL` stays on Kimi-K3
+deliberately (see "Extended thinking," below) — thinking is wanted
+there, just not in the fast, high-call-volume retrieval role.
+
 ### The Reasoner
 
 `app/reasoning/reasoner.py`'s `REASONER_SYSTEM` is the prompt behind
@@ -350,6 +372,26 @@ short, format-bound notes/extractions, not the citation-grounded answer
 the original cost/latency tradeoff was about, and (on Anthropic)
 `chat_json`'s forced `tool_choice` is structurally incompatible with
 extended thinking regardless.
+
+**Chain-of-thought is capped and streamed live, not silent.** Found
+live, 2026-12-01: `REASONER_MODEL` (`moonshotai/Kimi-K3`) has implicit
+chain-of-thought costing 30-120s+ per call with nothing shown the
+whole time, and `answer()`/`answer_streaming()`/
+`library_answer_streaming()`'s uncapped `max_tokens=100_000` meant
+nothing bounded how long that thinking could run — capped to 20,000.
+`chat_text_stream()` (`app/clients/llm_client.py` and
+`anthropic_client.py`) now yields a `("thinking", text)` event
+alongside the existing `("delta", text)`/`("done", usage)` ones (on
+Anthropic, read off the raw SDK stream's `thinking_delta` content
+blocks — `stream.text_stream` alone drops them); `app/main.py`'s
+consult and library-chat SSE routes forward it as a `reasoning_delta`
+event. The frontend (`consult/+page.svelte`, `AskLibraryModal.svelte`)
+renders this in a dashed-border "Thinking (unverified, not the final
+answer)" panel, shown only until real answer text starts — this raw
+chain-of-thought is **never persisted and never checker-verified**,
+and is labeled as such everywhere it appears; it exists purely so the
+stream doesn't go silent during a long reasoning pass, not as a
+second, lower-bar answer surface.
 
 - Speaks in first person as a colleague ("what you 'know'"), never
   describes itself as searching or querying a database.
@@ -578,6 +620,19 @@ dashboard card. `streamLibraryChat()` (`$lib/libraryChatStream`) consumes
 the same SSE event shape (`agent_start`/`agent_progress`/`agent_done`/
 `answer_delta`/`result`/`error`) the consult stream uses.
 
+**That same module-level sharing leaked across accounts until
+2026-12-02.** Being module-level state (deliberately, for the reason
+above) also meant it survived a logout — `Rail.svelte`'s logout only
+does a client-side `goto()`, never a full page reload, so `turns`/
+`loadedHistory` stayed in memory into the next session. Found live: a
+superadmin logged out and into a different admin account and still
+saw the first account's history. The backend was never the problem
+(`GET /api/me/library-chat` already filters strictly by
+`session["id"]`) — purely a client-side leak. Fixed with
+`askLibrary.reset()` (clears `turns`, `loadedHistory`, and the rest of
+the in-flight state), called from `Rail.svelte`'s logout handler
+before navigating away.
+
 ## Citation rendering
 
 The Reasoner/library-chat text contains raw `[1]`, `[2]`, or grouped
@@ -590,15 +645,28 @@ clickable, for two different destinations:
   matching one-or-more comma-separated numbers inside brackets, since the
   Reasoner sometimes groups several citations into one bracket instead of
   writing one bracket each) with a `<sup><button class="cite"
-  data-cite="N">title…</button></sup>` chip showing the source's own
-  title (truncated to 10 chars), not the bare number. This happens
-  *after* sanitizing specifically so DOMPurify never needs to be told to
-  allow button/data-* attributes on arbitrary LLM-generated markdown.
-  Clicking the chip (handled by the surrounding Svelte component, keyed
-  on `data-cite`) looks up the matching entry in the turn's `sources`
-  array (built server-side in `main.py` from `traversal.accumulated`,
-  filtered to only the labels the answer actually cited — not everything
-  retrieved) and opens it.
+  data-cite="N" title="...">N</button></sup>` chip showing just the
+  citation number, with the source's full title as a hover tooltip
+  (`title=`) — found live, 2026-12-02: an earlier version showed the
+  title truncated to 10 chars inline, which read as clutter breaking
+  the sentence's flow; the full title is still one hover away, same as
+  a footnote number in print. This happens *after* sanitizing
+  specifically so DOMPurify never needs to be told to allow
+  button/data-* attributes on arbitrary LLM-generated markdown.
+  Clicking the chip (handled by the surrounding Svelte component's
+  `onAnswerClick`, keyed on `data-cite`) looks up the matching entry in
+  the turn's `sources` array (built server-side in `main.py` from
+  `traversal.accumulated`, filtered to only the labels the answer
+  actually cited — not everything retrieved); for a chunk-kind source
+  with a `document_id` it opens the source passage directly
+  (`openInLibrary()` / a new tab to `/practitioner/knowledge/
+  {document_id}?locator=...`) — found live, 2026-12-02: the previous
+  behavior only scrolled to a `<details class="sources-acc">` sources
+  accordion that sits **collapsed by default**, so in practice the
+  click visibly did nothing. An entity-kind source (no single backing
+  document) still falls back to expanding that accordion and
+  scrolling. `AskLibraryModal.svelte` had no click handler on citations
+  at all before this fix; it now has the same `onAnswerClick`.
 - **Saved documents** (Consult Draft Editor) —
   `resolveCitationsForDocument(text, sources)`: a different renderer for
   a different medium. A saved document is persisted as plain HTML
@@ -709,19 +777,34 @@ real knowledge-base chunk is.
   this size, see the audit note above). `fetch_hop_neighbors()` (one
   per deep_research hop) runs ~4-7ms warm after the `NodeUniqueIndexSeek`
   fix (was ~200ms-1.1s via an unindexed `AllNodesScan` before it — see
-  that section above). Every chat role call is bounded by
-  `_CHAT_TIMEOUT_SECONDS` (90s) in `app/clients/llm_client.py`.
+  that section above). Every chat role call is bounded by a timeout in
+  `app/clients/llm_client.py` — `_CHAT_TIMEOUT_SECONDS` (90s) for most
+  roles, but `Role.ANSWER_ENGINE` (every retrieval-phase call:
+  decompose, form_search_query, rerank, per-hop judging) uses
+  `_FAST_TIMEOUT_SECONDS` (20s) with one automatic retry instead —
+  found live, 2026-12-02: Nebius's shared endpoint has real tail
+  latency (6.6s vs 99s measured on an otherwise-identical call), and at
+  the full 90s budget one unlucky draw in a chain of several sequential
+  retrieval calls could single-handedly dominate a whole request (a
+  reported 2.5-minute Ask-the-Library answer, almost all of it
+  retrieval).
 - **Circuit breakers**: deep_research stops at `traversal_max_depth`
   (default 5 hops, single-stage) or `traversal_stage2_max_depth`
   (default 2, two-stage discovery's stage 2) regardless of whether the
   frontier is still live — a correctness/cost backstop, not the primary
   stopping logic (`frontier_empty`/`no_new_candidates` are).
 - **Graceful degradation, never a failed consult over one bad call**:
-  `rerank()`, `decompose_query()`, seed-frontier judging, and
+  `rerank()`, `decompose_query()`, `form_search_query()`, seed-frontier/
+  per-hop relevance judging (`llm_judge_relevance()`), and
   `generate_chunk_context()` (ingestion-side, see `specs/ingestion.md`)
   all fall back to their pre-feature behavior on any LLM failure
   (timeout, malformed response) rather than raising — a degraded answer
-  beats no answer.
+  beats no answer. Found live, 2026-12-02: `rerank()`,
+  `form_search_query()`, and `llm_judge_relevance()` had docstrings
+  already claiming this, but no actual `try/except` backed it up for a
+  raised exception (as opposed to a malformed-but-present response) —
+  a timeout crashed the whole lookup instead of degrading. All three
+  now genuinely do.
 - **Fan-out bounds**: query decomposition is capped at 3 sub-queries;
   deep_research's per-hop candidate fetch is capped at
   `traversal_max_candidates_per_hop` (default 5) — both deliberate

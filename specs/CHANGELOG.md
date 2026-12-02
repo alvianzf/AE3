@@ -1,5 +1,129 @@
 # Specs changelog
 
+## 2026-12-02 — Reset Ask the Library state on logout — was leaking across accounts
+
+Found live: a superadmin logged out and into a different admin account
+and still saw the first account's "Ask the Library" history. The
+backend was already correctly scoped (`GET /api/me/library-chat`
+filters strictly by `session["id"]`) — this was a client-side state
+leak, not an authorization bug. `askLibrary.svelte.ts`'s `turns`/
+`loadedHistory` are deliberately module-level singleton state (so the
+Rail button and dashboard card share one conversation), but
+`Rail.svelte`'s logout only does a client-side `goto()`, never a full
+page reload, so that state survived into the next account's session.
+Added `askLibrary.reset()`, called from `Rail.svelte`'s logout handler
+before navigating away. Touches `retrieval-and-consult.md` ("Ask the
+Library" section).
+
+## 2026-12-02 — Bound retrieval's LLM calls to a short timeout+retry, degrade instead of crash on failure
+
+Found live: a 2.5-minute Ask-the-Library answer where retrieval was by
+far the longest step. Root cause isn't the model (already fast,
+~1-3s/call on Qwen3-30B-Instruct) — every `chat_json` call shared one
+90s timeout (`_CHAT_TIMEOUT_SECONDS`, `app/clients/llm_client.py`), and
+Nebius's shared endpoint has real tail latency (measured 6.6s vs 99s
+on an otherwise-identical call earlier the same session). One unlucky
+draw in a chain of several sequential retrieval calls (decompose,
+form_search_query, rerank, per-hop judging) could single-handedly eat
+most of a request. `Role.ANSWER_ENGINE` now gets a 20s timeout with
+one fast retry (`_FAST_TIMEOUT_SECONDS`/`_FAST_TIMEOUT_ROLES`) instead
+of the full 90s — Reasoner/Checker keep the original budget, they
+legitimately need it.
+
+Also closed a real gap found while in here: `general_lookup.rerank()`,
+`seed_search.form_search_query()`, and `traversal.llm_judge_relevance()`
+all had docstrings promising a graceful degrade on failure, but no
+`try/except` actually backed that up — a raised exception (a timeout,
+in particular) crashed the whole lookup instead of falling back, the
+same failure mode the timeout change above was meant to avoid. Touches
+`architecture.md` (NFR latency bullet) and `retrieval-and-consult.md`
+(NFR Latency/Graceful-degradation bullets).
+
+## 2026-12-02 — Fix 500 when a filename has a non-latin-1 character (em dash, etc.)
+
+Found live: clicking a citation into a document whose original
+filename contained an em dash crashed the whole response —
+`Content-Disposition`'s `filename="..."` was built from the raw name
+with only a non-printable/quote filter, but HTTP headers are
+latin-1-encoded, so anything outside that range (`UnicodeEncodeError`)
+took the request down before any bytes went out. Three download
+routes had the identical bug — `GET /api/sources/{id}/original`,
+`GET /api/staged/{id}/file`, `GET /api/me/clients/{client_id}/files/
+{file_id}` — factored into one `_content_disposition()` helper in
+`app/main.py`: an ASCII-only `filename=` fallback plus
+`filename*=UTF-8''...` (RFC 6266) for the real name. Touches
+`api-specs.md` (Technical Specs).
+
+## 2026-12-02 — Make citations unobtrusive and actually clickable to the source
+
+Two real problems: citation chips showed the source's truncated title
+inline mid-sentence (disruptive to read), and clicking one only
+scrolled to a sources accordion that sat collapsed by default — so in
+practice it looked like nothing happened. Citations now render as a
+plain footnote-style number (full title on hover, via `title=`) and
+clicking a chunk-kind citation opens the actual source passage
+directly (`openInLibrary()`), the same action the accordion's own
+"open in library" button already did; an entity-kind citation (no
+single source document) still falls back to expanding the accordion
+and scrolling. Ask the Library's modal had no click handler on
+citations at all; it gets the same fix. Touches
+`retrieval-and-consult.md` (Citation rendering section).
+
+## 2026-12-02 — Move Answer Engine and Checker off GLM-5.3-Flash/Kimi-K3 — hidden thinking can't be disabled
+
+Found live: GLM-5.3-Flash and Kimi-K3 both run hidden chain-of-thought
+by default, and no `extra_body` shape tried (`thinking.disabled`,
+`chat_template_kwargs.enable_thinking`, top-level `enable_thinking`)
+stops it on this Nebius account — `general_lookup`'s full pipeline
+cost 80s for what should be a handful of fast, structured calls.
+Moved `RETRIEVAL_MODEL` (`Role.ANSWER_ENGINE`: search-query formation,
+rerank, hop judging) and `CHECKER_LLM_MODEL` back to
+`Qwen/Qwen3-30B-A3B-Instruct-2507` — confirmed zero hidden reasoning,
+~0.2-0.3s/call. Reasoner stays on Kimi-K3 (the one call where thinking
+is a deliberate tradeoff, now streamed live rather than silent — see
+the 2026-12-01 "Cap Reasoner max_tokens" entry below). Production
+`.env` change only, no code deploy for the swap itself; this commit
+just corrects `app/nebius_budget.py`'s pricing-table comment about
+which model serves which role. Touches `retrieval-and-consult.md`.
+
+## 2026-12-01 — Shrink the portal's border-radius tokens — content was clipping at the corners
+
+The portal redesign bumped `--r-lg` to 22px (landing-page scale) to
+read as the same product as the public site, but on cards/panels
+actually holding content that's too round — inner elements visibly
+clipped at the corners. Settled at 16px (`--r-lg`, `--tile-r`,
+`--table-r`) and 20px (`--sheet-radius`), softer than the old flat
+10/16px system but short of the landing page's full curve. Touches
+`practitioner-portal-ui.md` (`.portal` token system).
+
+## 2026-12-01 — Show real source titles during a hop, not just a count
+
+A traversal hop's relevance-judging call is a real 60-100s+ round trip
+with nothing to show for it beyond "hop 3/5" and a count. `GraphTraversalRetriever.
+retrieve_streaming()` (`app/retrieval/traversal.py`) now yields a new
+`hop_start` event (`checking_labels`) right before that call starts,
+and the existing `hop` event gained `kept_labels` — reported which
+sources are being checked and which were kept, by title, surfaced in
+the consult/Ask-the-Library UI during "Searching..." instead of just a
+count. Same transparency goal as the reasoning-stream entry below,
+applied to retrieval instead of generation. Touches
+`retrieval-and-consult.md`.
+
+## 2026-12-01 — Cap Reasoner max_tokens and stream its chain-of-thought live
+
+Found live: production's `REASONER_MODEL` (`moonshotai/Kimi-K3`) has
+implicit chain-of-thought that cost 30-120s+ per call with the stream
+silent the whole time, and `reasoner.py`'s uncapped `max_tokens=100_000`
+meant nothing bounded how long that thinking could run. Capped to
+20,000 and plumbed a new `("thinking", text)` stream event through
+`app/clients/llm_client.py` and `app/clients/anthropic_client.py`, out
+through `app/main.py`'s consult/library-chat SSE routes as a new
+`reasoning_delta` event, rendered as a dashed "Thinking (unverified,
+not the final answer)" panel — never persisted, never
+checker-verified, labeled as such everywhere it appears (consult
+page and Ask the Library). Touches `retrieval-and-consult.md` (The
+Reasoner section).
+
 ## 2026-11-30 — Specs restructure: added api-specs.md, domain files now require NFR/data-model sections
 
 Per explicit user request: domain files were product/architecture

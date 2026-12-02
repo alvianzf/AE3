@@ -58,6 +58,16 @@ responses are JSON unless noted (SSE streams, file downloads).
 - **The SPA fallback** (`GET /{full_path:path}`, last route registered)
   serves the built SvelteKit `index.html` for anything not matched by a
   real API route above it — client-side routing resolves the rest.
+- **File-download headers**: every route returning a `FileResponse` off
+  an uploaded filename (`GET /api/sources/{id}/original`, `GET
+  /api/staged/{id}/file`, `GET /api/me/clients/{client_id}/files/
+  {file_id}`) builds its `Content-Disposition` header through a shared
+  `_content_disposition()` helper (`app/main.py`) — an ASCII-only
+  `filename="..."` fallback plus `filename*=UTF-8''...` (RFC 6266) for
+  the real name. Found live, 2026-12-02: HTTP headers are
+  latin-1-encoded, so a raw filename containing anything outside that
+  range (an em dash, for one) crashed the whole response with
+  `UnicodeEncodeError` before any bytes went out.
 
 ## Functional Requirements
 

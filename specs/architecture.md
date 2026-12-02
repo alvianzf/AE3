@@ -204,9 +204,16 @@ coarse "nebius: ok/degraded" that could hide it.
   chat-model round-trips; concurrent, it's bounded by the slowest single
   probe instead of their sum.
 - **LLM call timeout**: every `LLMClient` chat call (`chat_json`/
-  `chat_text`/`chat_text_stream`) is bounded by `_CHAT_TIMEOUT_SECONDS =
-  90.0` (`app/clients/llm_client.py`) — a hung upstream call fails with a
-  clean error at 90s rather than hanging the request indefinitely.
+  `chat_text`/`chat_text_stream`) is bounded, so a hung upstream call
+  fails with a clean error rather than hanging the request
+  indefinitely. Most roles use `_CHAT_TIMEOUT_SECONDS = 90.0`
+  (`app/clients/llm_client.py`); `Role.ANSWER_ENGINE` — the retrieval-
+  phase role, several small fast calls per request — uses a tighter
+  `_FAST_TIMEOUT_SECONDS = 20.0` with one automatic retry instead,
+  found live 2026-12-02 after Nebius's shared endpoint showed real tail
+  latency (6.6s vs 99s on an otherwise-identical call) that let one
+  unlucky draw dominate a whole retrieval. See
+  `retrieval-and-consult.md` for the retrieval-side detail.
 - **Data isolation (security)**: cross-practitioner data isolation is
   enforced by Postgres itself via schema separation
   (`vault_<practitioner_id>`), not by an application-level

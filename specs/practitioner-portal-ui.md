@@ -32,6 +32,15 @@ wrapper alongside `<main class="portal-main">`. Any new top-level modal/
 overlay component added to a portal layout needs to go inside that same
 wrapper, or it silently regresses the same way.
 
+**Radius tokens, corrected 2026-12-01**: the portal redesign had bumped
+`--r-lg`/`--tile-r`/`--table-r` to 22px (landing-page scale, to read as
+the same product as the public site) and `--sheet-radius` to 28px —
+found live, too round for cards/panels actually holding content, which
+visibly clipped at the corners. Settled at 16px (`--r-lg`, `--tile-r`,
+`--table-r`) and 20px (`--sheet-radius`) — softer than the old flat
+10/16px system but short of the landing page's full curve. `--r`
+(12px) is unchanged.
+
 ## The Rail (`web/src/lib/components/Rail.svelte`)
 
 One component serves both the desktop sidebar and the mobile nav, switched
