@@ -18,6 +18,7 @@ from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..graph import store
 from ..patient.context import PatientContext
+from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
 
 cfg = get_config()
 
@@ -137,6 +138,25 @@ def seed(question: str, patient: PatientContext, min_grade: int,
         if (not r.get("is_private") or r.get("document_id") in accessible_private_ids)
         and store.in_scope(r, folder, topic)
     ]
+    # Cross-encoder + RRF pre-filter (fusion.py) — same as
+    # general_lookup.py's _search_one(), run here too so deep_research's
+    # seed stage hands GraphTraversalRetriever a smaller, better-ranked
+    # starting frontier. Before the per-document cap below, so that cap
+    # drops each document's weakest matches by real fused relevance
+    # rather than raw vector/fulltext merge order.
+    if len(chunk_ids) > PREFILTER_KEEP:
+        candidate_set = set(chunk_ids)
+        ce_scores = cross_encoder_scores(question, [records[cid]["text"] for cid in chunk_ids])
+        ce_ranked_ids = [
+            cid for cid, _ in sorted(zip(chunk_ids, ce_scores), key=lambda cs: cs[1], reverse=True)
+        ]
+        fused = rrf_fuse(
+            [h["id"] for h in vector_hits if h["id"] in candidate_set],
+            [h["id"] for h in raw_vector_hits if h["id"] in candidate_set],
+            [h["id"] for h in fulltext_hits if h["id"] in candidate_set],
+            ce_ranked_ids,
+        )
+        chunk_ids = sorted(fused, key=fused.get, reverse=True)[:PREFILTER_KEEP]
     if max_chunks_per_document is not None:
         per_doc_count: dict[str, int] = {}
         capped_ids = []

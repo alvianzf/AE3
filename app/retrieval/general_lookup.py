@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
+from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
 from .pgvector_store import search, search_fulltext
 from .seed_search import form_search_query
 from .traversal import TraversalResult
@@ -166,6 +167,22 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
             continue
         seen_ids.add(r["id"])
         merged_rows.append(r)
+    # Cross-encoder + RRF pre-filter (fusion.py) — trims the merged pool
+    # before the LLM judge (rerank(), in lookup() below) ever sees it, so
+    # that call's prompt stays small and fast. A pre-filter only: it never
+    # makes the final keep-or-drop call itself, and is skipped outright
+    # when there's nothing to trim.
+    if len(merged_rows) > PREFILTER_KEEP:
+        ce_scores = cross_encoder_scores(sub_question, [r["text"] for r in merged_rows])
+        ce_ranked_ids = [
+            r["id"] for r, _ in sorted(zip(merged_rows, ce_scores), key=lambda rs: rs[1], reverse=True)
+        ]
+        fused = rrf_fuse(
+            [r["id"] for r in rows], [r["id"] for r in raw_rows],
+            [r["id"] for r in fulltext_rows], ce_ranked_ids,
+        )
+        by_id = {r["id"]: r for r in merged_rows}
+        merged_rows = [by_id[i] for i in sorted(fused, key=fused.get, reverse=True)[:PREFILTER_KEEP]]
     candidates = [
         {
             "id": r["id"], "text": r["text"], "document_title": r["document_title"],
