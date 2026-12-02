@@ -3734,7 +3734,8 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                 # settle at the end, not a change to the safety guarantee.
                 reasoned = None
                 for kind, payload in reasoner.answer_streaming(
-                        reasoner_question, patient, traversal, pattern_context=pattern_context):
+                        reasoner_question, patient, traversal, pattern_context=pattern_context,
+                        allow_thinking=(body.retrieval_mode == "deep_research")):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
                     elif kind == "thinking":
@@ -4424,6 +4425,8 @@ def me_draft_document(client_id: str, session_id: str, kind: str, body: Document
     # that was missing it.
     history_data = vault.get_patient_history_up_to(practitioner_id, client_id, vault._now())
     patient_history_text = reasoner.format_deterministic_consult_summary(history_data, vault._now())
+    if len(patient_history_text) > 6_000:
+        patient_history_text = patient_history_text[:6_000].rstrip() + "\n…(older history truncated)"
     # Pooled, de-identified patterns from other consultations across the
     # whole platform (app/clinical_patterns.py) — best-effort, never
     # blocks drafting if the library has nothing relevant yet or the

@@ -45,6 +45,17 @@ class ReasonerThinkingEnabledTests(unittest.TestCase):
             list(reasoner.answer_streaming("q", _patient(), _traversal()))
         self._assert_no_thinking_disable(fake_client, "chat_text_stream")
 
+    def test_answer_streaming_disables_thinking_when_requested(self):
+        fake_client = MagicMock()
+        fake_client.chat_text_stream.return_value = iter([
+            ("delta", "hi"), ("done", {"input_tokens": 1, "output_tokens": 1}),
+        ])
+        with patch("app.reasoning.reasoner.get_client", return_value=fake_client):
+            list(reasoner.answer_streaming("q", _patient(), _traversal(), allow_thinking=False))
+        call = getattr(fake_client, "chat_text_stream").call_args
+        self.assertIn("extra_body", call.kwargs)
+        self.assertEqual(call.kwargs["extra_body"].get("reasoning_effort"), "minimal")
+
     def test_library_answer_streaming_passes_no_extra_body(self):
         fake_client = MagicMock()
         fake_client.chat_text_stream.return_value = iter([
@@ -54,12 +65,14 @@ class ReasonerThinkingEnabledTests(unittest.TestCase):
             list(reasoner.library_answer_streaming("q", _traversal()))
         self._assert_no_thinking_disable(fake_client, "chat_text_stream")
 
-    def test_generate_session_document_passes_no_extra_body(self):
+    def test_generate_session_document_minimizes_thinking(self):
         fake_client = MagicMock()
         fake_client.chat_text.return_value = ("text", {"input_tokens": 1, "output_tokens": 1})
         with patch("app.reasoning.reasoner.get_client", return_value=fake_client):
             reasoner.generate_session_document("clinician_note", turns=[])
-        self._assert_no_thinking_disable(fake_client, "chat_text")
+        call = getattr(fake_client, "chat_text").call_args
+        self.assertIn("extra_body", call.kwargs)
+        self.assertEqual(call.kwargs["extra_body"].get("reasoning_effort"), "minimal")
 
     def test_turbo_draft_streaming_passes_no_extra_body(self):
         fake_client = MagicMock()

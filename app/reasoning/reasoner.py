@@ -258,7 +258,8 @@ def revise_unsupported_fast(
 
 
 def answer_streaming(question: str, patient: PatientContext, traversal: TraversalResult,
-                     unsupported: list[str] | None = None, pattern_context: str | None = None):
+                     unsupported: list[str] | None = None, pattern_context: str | None = None,
+                     allow_thinking: bool = True):
     """Same prompt as answer() above, but streams the Reasoner's text as
     it's generated — yields ("delta", text_chunk) for each answer chunk,
     ("thinking", text_chunk) for the model's raw chain-of-thought if the
@@ -276,13 +277,11 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     prompt = _build_answer_prompt(question, patient, traversal, unsupported, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
-    # Same "let the Reasoner actually think" reasoning as answer() above —
-    # no extra_body, so AnthropicLLMClient's role-based default (adaptive
-    # thinking for Role.REASONER) applies here too. See the capped
-    # max_tokens comment in answer() above for why this is 20,000, not
-    # the old 100,000.
+    extra_kwargs = {} if allow_thinking else {
+        "extra_body": {**NO_THINKING, "reasoning_effort": "minimal"},
+    }
     for kind, payload in get_client(Role.REASONER).chat_text_stream(
-        REASONER_SYSTEM, prompt, max_tokens=8_192):
+        REASONER_SYSTEM, prompt, max_tokens=8_192, **extra_kwargs):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -884,7 +883,8 @@ def generate_session_document(
     # worth of sources and history is exactly the kind of synthesis that
     # benefits from it.
     text, usage = get_client(Role.REASONER).chat_text(
-        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192)
+        _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192,
+        extra_body={**NO_THINKING, "reasoning_effort": "minimal"})
     return text, usage, sources
 
 
@@ -914,7 +914,8 @@ def generate_session_document_streaming(
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
     for kind_, payload in get_client(Role.REASONER).chat_text_stream(
-            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192):
+            _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192,
+            extra_body={**NO_THINKING, "reasoning_effort": "minimal"}):
         if kind_ == "delta":
             parts.append(payload)
             yield "delta", payload
