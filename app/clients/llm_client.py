@@ -39,7 +39,7 @@ _PROVIDER_SETTING_KEY = "llm_provider"
 # candidates — finished in a few seconds) while still turning a genuine
 # stall into a clean, fast openai.APIError instead of an indefinite hang.
 _CHAT_TIMEOUT_SECONDS = 90.0
-_STREAM_MAX_SECONDS = 90.0  # total wall-clock ceiling for a single streamed call
+_STREAM_MAX_SECONDS = 150.0  # total wall-clock ceiling for a single streamed call
 
 # embed() had no timeout at all until found live, 2026-11-25: with a
 # dedicated embedding deployment unreachable, a request/consult/library-

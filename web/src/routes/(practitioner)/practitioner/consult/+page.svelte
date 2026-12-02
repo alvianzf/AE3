@@ -233,9 +233,9 @@
 		}
 	}
 
-	function autoRedraftBothDocuments() {
-		void autoRedraftDocument('clinician_note');
-		void autoRedraftDocument('client_report');
+	async function autoRedraftBothDocuments() {
+		await autoRedraftDocument('clinician_note');
+		await autoRedraftDocument('client_report');
 	}
 
 	async function selectClient(id: string) {
