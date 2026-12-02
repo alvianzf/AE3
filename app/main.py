@@ -4300,6 +4300,36 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
     _TINT = "#f2f6f3"
     _SANS = "'Avenir Next', Avenir, 'Helvetica Neue', Helvetica, Arial, sans-serif"
 
+    snapshot_html = ""
+    if kind == "client_report":
+        try:
+            markers = vault.get_clinical_state(practitioner_id, client_id) or []
+            if markers:
+                rows_html = []
+                for m in markers[:12]:
+                    lbl = html.escape(str(m.get("display_label") or m.get("label") or ""))
+                    val = html.escape(str(m.get("value") or ""))
+                    unit = html.escape(str(m.get("unit") or ""))
+                    flag = str(m.get("flag") or "").lower()
+                    is_alert = flag in ("high", "low", "abnormal", "out_of_range", "critical")
+                    badge_cls = "alert" if is_alert else "normal"
+                    badge_txt = html.escape(flag.upper()) if flag else "OK"
+                    rows_html.append(
+                        f'<div class="marker-row">'
+                        f'<span class="marker-name">{lbl}</span>'
+                        f'<span class="marker-val">{val} {unit}'
+                        f'<span class="marker-flag {badge_cls}">{badge_txt}</span></span>'
+                        f'</div>'
+                    )
+                snapshot_html = (
+                    '<div class="marker-snapshot">'
+                    '<div class="marker-snapshot-title">Tracked Biomarkers Snapshot</div>'
+                    f'<div class="marker-grid">{"".join(rows_html)}</div>'
+                    '</div>'
+                )
+        except Exception:
+            snapshot_html = ""
+
     page_html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
         body {{ font-family: {_SANS}; color: {_INK}; margin: 0; padding: 0 56px; }}
         .doc-meta {{ display: flex; align-items: baseline; justify-content: space-between;
@@ -4310,18 +4340,35 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
         .content {{ font-size: 14px; line-height: 1.65; }}
         .content img {{ max-width: 100%; border-radius: 4px; }}
         .content h1 {{ font-size: 19px; font-weight: 700; color: {_ACCENT}; margin: 26px 0 10px; }}
-        .content h2 {{ font-size: 15.5px; font-weight: 700; color: {_ACCENT}; margin: 22px 0 8px; }}
+        .content h2 {{ font-size: 15.5px; font-weight: 700; color: {_ACCENT}; margin: 24px 0 10px;
+            padding-bottom: 5px; border-bottom: 1.5px solid {_RULE}; }}
         .content h3 {{ font-size: 14px; font-weight: 700; color: {_ACCENT}; margin: 18px 0 6px; }}
+        .content hr {{ border: none; border-top: 1px solid {_RULE}; margin: 22px 0; }}
         .content p {{ margin: 0 0 12px; }}
         .content ul, .content ol {{ margin: 0 0 12px; padding-left: 22px; }}
         .content li {{ margin-bottom: 4px; }}
-        .content blockquote {{ margin: 0 0 14px; padding: 12px 16px; border-left: 3px solid {_ACCENT};
-            background: {_TINT}; color: {_INK}; font-style: normal; }}
+        .content blockquote {{ margin: 14px 0 16px; padding: 14px 18px; border-left: 4px solid {_ACCENT};
+            background: #eef5f0; border-radius: 0 8px 8px 0; color: {_INK}; font-style: normal; }}
+        .content blockquote p:last-child {{ margin-bottom: 0; }}
         .content strong {{ color: {_INK}; }}
         .content mark {{ border-radius: 2px; padding: 0 2px; }}
-        .content table {{ border-collapse: collapse; width: 100%; margin: 0 0 16px; font-size: 13px; }}
-        .content td, .content th {{ border: 1px solid {_RULE}; padding: 6px 10px; vertical-align: top; }}
-        .content th {{ background: {_TINT}; font-weight: 700; text-align: left; }}
+        .content table {{ border-collapse: collapse; width: 100%; margin: 12px 0 18px; font-size: 12.5px; }}
+        .content td, .content th {{ border: 1px solid {_RULE}; padding: 7px 10px; vertical-align: top; }}
+        .content th {{ background: #e8f1eb; color: {_ACCENT}; font-weight: 700; text-align: left; }}
+        .content tr:nth-child(even) td {{ background: #f8fbf9; }}
+        .marker-snapshot {{ margin: 0 0 22px; padding: 14px 16px; background: #f7faf8;
+            border: 1px solid {_RULE}; border-radius: 8px; page-break-inside: avoid; }}
+        .marker-snapshot-title {{ font-size: 11px; font-weight: 700; letter-spacing: .06em;
+            text-transform: uppercase; color: {_ACCENT}; margin: 0 0 10px; }}
+        .marker-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 16px; }}
+        .marker-row {{ display: flex; align-items: center; justify-content: space-between;
+            font-size: 12px; padding: 4px 0; border-bottom: 1px dashed {_RULE}; }}
+        .marker-name {{ font-weight: 600; color: {_INK}; }}
+        .marker-val {{ font-variant-numeric: tabular-nums; color: {_INK}; }}
+        .marker-flag {{ display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px;
+            border-radius: 99px; margin-left: 6px; }}
+        .marker-flag.normal {{ background: #e6f4ea; color: #1e6b3a; }}
+        .marker-flag.alert {{ background: #fdecea; color: #a93226; }}
         .resizable-image {{ display: block; max-width: 100%; }}
         .cite {{ -webkit-appearance: none; appearance: none; border: none; outline: none;
             background: none; padding: 0; margin: 0; font: inherit; cursor: default;
@@ -4336,6 +4383,7 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
             <div class="doc-title">{_DOCUMENT_KIND_LABEL.get(kind, kind)}</div>
             <div class="doc-subject">{("Prepared for " + client_name + " &middot; ") if client_name else ""}{generated_on}</div>
         </div>
+        {snapshot_html}
         <div class="content">{document_html}</div>
     </body></html>"""
 

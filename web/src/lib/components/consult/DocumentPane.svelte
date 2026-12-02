@@ -562,7 +562,10 @@
 
 	.doc-body :global(.ProseMirror) { outline: none; font-size: var(--text-sm); color: var(--ink-2); }
 	.doc-body :global(.ProseMirror p) { margin: 0 0 .7em; }
-	.doc-body :global(.ProseMirror h2) { font-size: var(--text-base); color: var(--ink); margin: 1em 0 .4em; }
+	.doc-body :global(.ProseMirror h2) { font-size: var(--text-base); color: #214F3D; margin: 1.1em 0 .45em; padding-bottom: .25em; border-bottom: 1.5px solid var(--line); }
+	.doc-body :global(.ProseMirror hr) { border: none; border-top: 1px solid var(--line-2); margin: 1.1em 0; }
+	.doc-body :global(.ProseMirror blockquote) { margin: .7em 0; padding: .65em .9em; border-left: 4px solid #214F3D; background: #eef5f0; border-radius: 0 8px 8px 0; color: var(--ink); }
+	.doc-body :global(.ProseMirror blockquote p:last-child) { margin-bottom: 0; }
 	.doc-body :global(.ProseMirror img) { max-width: 100%; border-radius: var(--r); margin: .4em 0; }
 	.doc-body :global(.resizable-image) { border-radius: var(--r); margin: .4em 0; }
 	.doc-body :global(.resizable-image .resize-handle) {
@@ -575,7 +578,8 @@
 	.doc-body :global(table td), .doc-body :global(table th) {
 		border: 1px solid var(--line-2); padding: .3em .5em; min-width: 2em; vertical-align: top;
 	}
-	.doc-body :global(table th) { background: var(--panel-2); font-weight: 650; }
+	.doc-body :global(table th) { background: #e8f1eb; color: #214F3D; font-weight: 650; }
+	.doc-body :global(table tr:nth-child(even) td) { background: #f8fbf9; }
 	.doc-body :global(mark) { border-radius: 2px; padding: 0 .1em; }
 	.doc-body :global(.cite) {
 		-webkit-appearance: none; appearance: none; outline: none;
