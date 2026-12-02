@@ -410,21 +410,19 @@ few seconds later than the upload itself.
   `reasoner.generate_session_document()` with the session's real turns,
   the prior document content (if any), an optional free-text
   instruction, the pooled clinical-pattern context, and — a recent fix —
-  `patient_context_text` and `patient_history_text` (the client's full
-  record, uncapped and chronological, via
-  `format_deterministic_consult_summary(get_patient_history_up_to(...))`).
-  These two were previously missing entirely: a request like "go through
-  all blood panels and generate a comparative table" had nothing to draw
-  on beyond that session's own (often empty) chat turns and correctly
-  refused to fabricate, which looked like a total failure rather than a
-  missing-data bug. The draft is then checked with `llm_checker.check()`
-  (unsupported sentences stripped) before the `result` event ships. In the
-  Consult UI (`DocumentPane.svelte`), redrafting after new chat turns is
-  practitioner-triggered on demand (via the highlighted **Update from
-  chat** / **Regenerate** button or **Ask AI**), never fired automatically
-  in the background on every chat turn, so background drafting never
-  contends with live consult questions on the single worker. This
-  route **deliberately does not call `vault.save_document()`** — the
+  `patient_context_text` and `patient_history_text` (capped at `6_000`
+  chars via `format_deterministic_consult_summary(get_patient_history_up_to(...))`).
+  The draft is then checked with `llm_checker.check()` against `sources`,
+  `patient_context_text`, `patient_history_text`, and the session's own
+  consult `turns`, followed by `_strip_unsupported()` (which also cleans
+  empty bullet/numbered markers) and `reasoner.strip_empty_headings()`
+  before the `result` event ships. In the Consult UI
+  (`consult/+page.svelte` and `DocumentPane.svelte`), `autoRedraftBothDocuments()`
+  runs sequentially (`clinician_note` then `client_report`) after each
+  answered consult turn (skipping dirty or `final` documents), while
+  `DocumentPane` surfaces a spinner + progress bar (`isDrafting`) and
+  keeps **Update from chat** / **Regenerate** and **Ask AI** clickable.
+  This route **deliberately does not call `vault.save_document()`** — the
   draft text still has raw `[1]`-style markers; the TipTap editor
   resolves those against the returned `sources` list client-side and
   saves through the normal `PUT` endpoint, so there's exactly one place

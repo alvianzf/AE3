@@ -1,5 +1,37 @@
 # Specs changelog
 
+## 2026-12-02 — Default consult to `general_lookup`, switch Reasoner/Checker routing, fix lab table & report checking, and restore sequential auto-redraft UI
+
+- **Consult default & fast Reasoner/Checker routing** (`app/main.py`,
+  `app/config.py`, `app/reasoning/reasoner.py`, `app/clients/llm_client.py`,
+  `web/src/lib/consultStream.ts`, `web/src/routes/(practitioner)/practitioner/consult/+page.svelte`,
+  `web/src/routes/(admin)/admin/settings/+page.svelte`):
+  Defaulted `retrieval_mode` to `general_lookup`, switched `CHECKER_LLM_MODEL`
+  to `deepseek-ai/DeepSeek-V4.1-Flash-1017` (3x faster on multi-panel lab
+  checks), routed `general_lookup` Reasoner and session document drafting to
+  `DeepSeek-V4.1-Flash-1017` with automatic HTTP `529` fallback to
+  `DeepSeek-V4-Pro-0813` (cutting a 5.6k-char consult replay from `105.9s` /
+  `70.5s` TTFT to `40.6s` / `0.65s` TTFT), and raised `_STREAM_MAX_SECONDS`
+  from `90.0` to `150.0` for `deep_research` thinking passes.
+- **Lab table & client-report Checker fixes** (`app/reasoning/llm_checker.py`,
+  `app/reasoning/reasoner.py`, `app/main.py`):
+  Raised `_MAX_PATIENT_CONTEXT_CHARS` (`12_000` → `30_000`), split
+  `patient_context_text` by `--- from ` uploaded document boundaries so each
+  lab PDF is its own `[E#]` passage, skipped Markdown table separators
+  (`_MD_TABLE_SEP`), passed consult `turns` + `patient_history_text` to
+  `me_draft_document`'s `llm_checker.check()` call, added
+  `strip_empty_headings()` + empty numbered-list cleanup in
+  `_strip_unsupported()`, and reinforced inline `[1]`/`[2]` citation
+  preservation in `CLIENT_REPORT_SYSTEM`.
+- **Sequential auto-redraft & progress indicator**
+  (`web/src/routes/(practitioner)/practitioner/consult/+page.svelte`,
+  `web/src/lib/components/consult/DocumentPane.svelte`):
+  Restored `autoRedraftBothDocuments()` sequentially (`clinician_note` then
+  `client_report`) after each answered consult turn and added a spinner +
+  progress bar (`isDrafting`) in `DocumentPane`.
+- Updated `specs/architecture.md`, `specs/retrieval-and-consult.md`, and
+  `specs/client-record.md`.
+
 ## 2026-12-02 — Retry HTTP 529 on streamed Reasoner calls and switch off overloaded `-fast` endpoint
 
 Found live: `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast` returned HTTP

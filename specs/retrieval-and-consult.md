@@ -83,9 +83,11 @@ Multi-turn continuity is split cleanly by stage:
 ### The two retrieval modes
 
 `body.retrieval_mode` selects one of three paths (turbo is covered
-separately below):
+separately below). **`general_lookup` is the default** on both backend
+and frontend (`ConsultRequest.retrieval_mode = "general_lookup"`);
+**`deep_research`** is opt-in per question:
 
-**`deep_research` (the default)** — two-stage graph traversal:
+**`deep_research`** — two-stage graph traversal:
 
 1. **Stage 1 — `two_stage_discover()`** (`app/retrieval/traversal.py`):
    a wide, per-document-capped seed (`seed_search.seed()` with
@@ -322,12 +324,15 @@ shape tried (`thinking.disabled`, `chat_template_kwargs.enable_thinking`,
 top-level `enable_thinking`) turns it off — `general_lookup`'s full
 pipeline cost 80s on GLM-5.3-Flash for what should be a handful of
 fast, structured calls (decompose/form-query/rerank/hop-judge are all
-`Role.ANSWER_ENGINE`). `RETRIEVAL_MODEL` and `CHECKER_LLM_MODEL` are
-on `Qwen/Qwen3-30B-A3B-Instruct-2507` (confirmed zero hidden reasoning,
-~0.2-0.3s/call) for this reason — an explicit "-Instruct" checkpoint,
-not a thinking-capable one. `REASONER_MODEL` stays on Kimi-K3
-deliberately (see "Extended thinking," below) — thinking is wanted
-there, just not in the fast, high-call-volume retrieval role.
+`Role.ANSWER_ENGINE`). `RETRIEVAL_MODEL` (`Role.ANSWER_ENGINE`) is on
+`Qwen/Qwen3-30B-A3B-Instruct-2507` (zero hidden reasoning, ~0.2-0.3s/call),
+while `CHECKER_LLM_MODEL` (`Role.CHECKER`) is on
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` (3x faster and more accurate on
+large multi-panel lab tables). `REASONER_MODEL` is on
+`deepseek-ai/DeepSeek-V4-Pro-0813` for `deep_research`, while
+`general_lookup` and session document drafting route to
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` with automatic HTTP 529 fallback
+to `REASONER_MODEL`.
 
 ### The Reasoner
 
@@ -369,10 +374,14 @@ extended thinking regardless.
 
 **Chain-of-thought is capped and streamed live, not silent.** Reasoner
 free-text and document-drafting calls are capped at `max_tokens=8_192`
-(and bounded by `_STREAM_MAX_SECONDS = 90.0` in
-`LLMClient.chat_text_stream()`). `chat_text_stream()` (`app/clients/
-llm_client.py` and `anthropic_client.py`) yields `("thinking", text)`
-alongside `("delta", text)`/`("done", usage)` (on Anthropic, read off
+(and bounded by `_STREAM_MAX_SECONDS = 150.0` in
+`LLMClient.chat_text_stream()`). `deep_research` leaves thinking enabled
+on `DeepSeek-V4-Pro-0813`, while `general_lookup` and session document
+drafting pass `NO_THINKING` + `reasoning_effort: "minimal"` and route to
+`DeepSeek-V4.1-Flash-1017` (with automatic fallback to `DeepSeek-V4-Pro-0813`
+on HTTP 529). `chat_text_stream()` (`app/clients/llm_client.py` and
+`anthropic_client.py`) yields `("thinking", text)` alongside
+`("delta", text)`/`("done", usage)` (on Anthropic, read off
 `thinking_delta` blocks); `app/main.py`'s consult and library-chat SSE
 routes forward it as `reasoning_delta`. The frontend renders it in a
 dashed-border "Thinking (unverified, not the final answer)" panel until

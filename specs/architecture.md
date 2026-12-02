@@ -223,8 +223,8 @@ coarse "nebius: ok/degraded" that could hide it.
   response; letting the SDK retry too would multiply that into up to 6x
   the per-call timeout. Most roles use `_CHAT_TIMEOUT_SECONDS = 90.0`,
   and `LLMClient.chat_text_stream()` also enforces a total wall-clock
-  stream deadline (`_STREAM_MAX_SECONDS = 90.0`) so a slow-dripping
-  reasoning stream cannot run past 90s undetected by the idle socket
+  stream deadline (`_STREAM_MAX_SECONDS = 150.0`) so a slow-dripping
+  reasoning stream cannot run past 150s undetected by the idle socket
   timeout; `Role.ANSWER_ENGINE` — the retrieval-phase role, several small
   structured calls per request — uses `_FAST_TIMEOUT_SECONDS = 20.0`
   with that one explicit retry in `chat_json()` on both providers. See
