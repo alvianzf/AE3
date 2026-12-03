@@ -1225,17 +1225,25 @@ def _escape_lucene(text: str) -> str:
     return _LUCENE_SPECIAL.sub(r"\\\1", text)
 
 
+_LUCENE_RESERVED = frozenset({"and", "or", "not", "to"})
+
+
 def _fuzzy_lucene_query(text: str) -> str:
     """Build a fuzzy Lucene query so typos and partial/missed names still
     match in Neo4j full-text indexes (`chunk_text_fulltext`,
     `entity_name_fulltext`). Exact terms keep full weight alongside `~1`
-    fuzzy / prefix clauses."""
-    tokens = re.findall(r"[A-Za-z0-9]+", text or "")
+    fuzzy / prefix clauses; reserved Lucene boolean words (AND/OR/NOT/TO)
+    are excluded so uppercase boolean keywords from LLM-formed queries
+    never trigger ParseException."""
+    tokens = [
+        t for t in re.findall(r"[A-Za-z0-9]+", text or "")
+        if t.lower() not in _LUCENE_RESERVED
+    ]
     if not tokens:
         return _escape_lucene(text)
     parts: list[str] = []
     for tok in tokens[:12]:
-        esc = _escape_lucene(tok)
+        esc = _escape_lucene(tok.lower())
         if len(tok) >= 4:
             parts.append(f"({esc} OR {esc}~1)")
         elif len(tok) == 3:

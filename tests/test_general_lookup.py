@@ -400,7 +400,8 @@ class LookupDecompositionTests(unittest.TestCase):
         )
         self.assertEqual(_or_prefix_tsquery("progesterone cortisol"), "progesterone:* | cortisol:*")
         self.assertIn("progesterone~1", _fuzzy_lucene_query("progesterone TSH"))
-        self.assertIn("TSH*", _fuzzy_lucene_query("progesterone TSH"))
+        self.assertIn("tsh*", _fuzzy_lucene_query("progesterone TSH"))
+        self.assertNotIn("AND", _fuzzy_lucene_query("progesterone AND vitex OR NOT"))
 
     def test_source_listing_query_detection_and_token_extraction(self):
         from app.retrieval.pgvector_store import _extract_title_tokens, _score_title_match, is_source_listing_query
