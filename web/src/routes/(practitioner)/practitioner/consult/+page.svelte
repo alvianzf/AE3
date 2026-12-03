@@ -13,6 +13,8 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { renderAnswerHtml, resolveCitationsForDocument } from '$lib/markdown';
 	import { fuzzyMatch } from '$lib/fuzzy';
+	import ImagePreviewStrip from '$lib/components/ImagePreviewStrip.svelte';
+	import { extractPastedImages, readImageFiles } from '$lib/imagePaste';
 	import DocumentPane from '$lib/components/consult/DocumentPane.svelte';
 
 	let { data } = $props();
@@ -509,13 +511,30 @@
 		}
 	}
 
+	let consultImages = $state<string[]>([]);
+	let consultFileEl: HTMLInputElement | undefined = $state();
+
+	async function onConsultPaste(e: ClipboardEvent) {
+		const added = await extractPastedImages(e, consultImages.length);
+		if (added.length) consultImages = [...consultImages, ...added].slice(0, 4);
+	}
+
+	async function onConsultPickFiles(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const added = await readImageFiles(input.files, consultImages.length);
+		if (added.length) consultImages = [...consultImages, ...added].slice(0, 4);
+		input.value = '';
+	}
+
 	async function ask(e: Event) {
 		e.preventDefault();
-		if (!clientId || !question.trim() || asking) return;
+		if (!clientId || (!question.trim() && consultImages.length === 0) || asking) return;
 		const askedQuestion = question;
+		const askedImages = [...consultImages];
 		const askedAt = new Date().toISOString();
-		pendingQuestion = askedQuestion;
+		pendingQuestion = askedQuestion.trim() || `[${askedImages.length} attached image${askedImages.length === 1 ? '' : 's'}]`;
 		question = '';
+		consultImages = [];
 		asking = true;
 		steps = [];
 		streamingAnswer = '';
@@ -554,7 +573,7 @@
 			// bindings below), so clientId/sessionId can't change out from
 			// under this request — no separate "which client was this for"
 			// tracking needed the way a mid-flight switch would otherwise require.
-			for await (const ev of streamConsult(clientId, askedQuestion, sessionId, abortController.signal, retrievalMode as RetrievalMode, scopeFolder, scopeTopic)) {
+			for await (const ev of streamConsult(clientId, askedQuestion, sessionId, abortController.signal, retrievalMode as RetrievalMode, scopeFolder, scopeTopic, askedImages)) {
 				lastEventAt = Date.now();
 				if (ev.event === 'agent_start') {
 					steps = [...steps, { agent: ev.agent, status: 'running' }];
@@ -1043,9 +1062,16 @@
 					</select>
 				</div>
 			</div>
-			<div class="composer-row input-row">
-				<TextField label="Question" type="textarea" bind:value={question} required disabled={!clientId} placeholder="Message…" />
-				<Button type="submit" loading={asking}>{#if !asking}<Icon name="send" size={15} />{/if} Send</Button>
+			<ImagePreviewStrip bind:images={consultImages} disabled={asking} />
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div class="composer-row input-row" onpaste={onConsultPaste}>
+				<TextField label="Question" type="textarea" bind:value={question} disabled={!clientId} placeholder="Message or paste an image (Ctrl/⌘+V)…" />
+				<input bind:this={consultFileEl} type="file" accept="image/*" multiple hidden onchange={onConsultPickFiles} />
+				<button type="button" class="consult-attach-btn" disabled={!clientId || asking || consultImages.length >= 4}
+					onclick={() => consultFileEl?.click()} title="Attach or paste image">
+					<Icon name="upload" size={14} />
+				</button>
+				<Button type="submit" loading={asking} disabled={!clientId || (!question.trim() && consultImages.length === 0)}>{#if !asking}<Icon name="send" size={15} />{/if} Send</Button>
 			</div>
 		</form>
 	</section>
@@ -1425,6 +1451,14 @@
 	.composer-row { display: flex; align-items: flex-end; gap: var(--space-3); }
 	.composer-row :global(.field) { flex: 1; }
 	.input-row :global(textarea) { min-height: 2.75rem; max-height: 10rem; }
+	.consult-attach-btn {
+		display: inline-flex; align-items: center; justify-content: center;
+		min-height: var(--tap-min); width: var(--tap-min); flex-shrink: 0;
+		border: 1px solid var(--line-2); border-radius: var(--r);
+		background: var(--panel); color: var(--ink-2); cursor: pointer;
+	}
+	.consult-attach-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--ink); }
+	.consult-attach-btn:disabled { opacity: .45; cursor: not-allowed; }
 	/* The field labels stay for screen readers, but a chat composer showing
 	   "Question"/"Mode" above each control reads as a form, not a chat box —
 	   visually hidden, same technique as a standard sr-only utility. */

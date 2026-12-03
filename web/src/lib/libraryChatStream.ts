@@ -53,7 +53,8 @@ export async function* streamLibraryChat(
 	folder = '',
 	topic = '',
 	continueHistory = false,
-	threadId: string | null = null
+	threadId: string | null = null,
+	images: string[] = []
 ): AsyncGenerator<LibraryChatEvent> {
 	const res = await fetch(`${PUBLIC_API_BASE}/api/me/library-chat`, {
 		method: 'POST',
@@ -65,7 +66,8 @@ export async function* streamLibraryChat(
 			folder: folder || undefined,
 			topic: topic || undefined,
 			continue_history: continueHistory,
-			thread_id: threadId || undefined
+			thread_id: threadId || undefined,
+			images: images.length ? images : undefined
 		}),
 		signal
 	});

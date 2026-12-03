@@ -32,6 +32,7 @@ let activeThreadId = $state<string | null>(null);
 let loadedHistory = $state(false);
 let loadingThread = $state(false);
 let question = $state('');
+let images = $state<string[]>([]);
 let asking = $state(false);
 let expanded = $state(false);
 let retrievalMode = $state<LibraryRetrievalMode>('general_lookup');
@@ -105,6 +106,7 @@ function reset() {
 	loadedHistory = false;
 	loadingThread = false;
 	question = '';
+	images = [];
 	asking = false;
 	expanded = false;
 	steps = [];
@@ -118,11 +120,22 @@ function useExample(text: string) {
 	question = text;
 }
 
+function addImages(urls: string[]) {
+	if (!urls.length) return;
+	images = [...images, ...urls].slice(0, 4);
+}
+
+function removeImage(idx: number) {
+	images = images.filter((_, i) => i !== idx);
+}
+
 async function ask(e?: Event) {
 	e?.preventDefault();
-	if (!question.trim() || asking) return;
+	if ((!question.trim() && images.length === 0) || asking) return;
 	const askedQuestion = question;
+	const askedImages = [...images];
 	question = '';
+	images = [];
 	asking = true;
 	expanded = true;
 	steps = [];
@@ -139,7 +152,8 @@ async function ask(e?: Event) {
 			'',
 			'',
 			shouldContinue,
-			activeThreadId
+			activeThreadId,
+			askedImages
 		)) {
 			if (ev.event === 'agent_start') {
 				steps = [...steps, { agent: ev.agent, status: 'running' }];
@@ -189,6 +203,8 @@ export const askLibrary = {
 	get loadingThread() { return loadingThread; },
 	get question() { return question; },
 	set question(v: string) { question = v; },
+	get images() { return images; },
+	set images(v: string[]) { images = v.slice(0, 4); },
 	get asking() { return asking; },
 	get expanded() { return expanded; },
 	get retrievalMode() { return retrievalMode; },
@@ -203,6 +219,8 @@ export const askLibrary = {
 	startFresh,
 	close,
 	useExample,
+	addImages,
+	removeImage,
 	ask,
 	reset
 };

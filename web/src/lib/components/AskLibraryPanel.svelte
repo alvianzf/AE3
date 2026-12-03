@@ -1,7 +1,23 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import ImagePreviewStrip from '$lib/components/ImagePreviewStrip.svelte';
+	import { extractPastedImages, readImageFiles } from '$lib/imagePaste';
 	import { askLibrary, EXAMPLES } from '$lib/stores/askLibrary.svelte';
+
+	let fileEl: HTMLInputElement | undefined = $state();
+
+	async function onPaste(e: ClipboardEvent) {
+		const added = await extractPastedImages(e, askLibrary.images.length);
+		if (added.length) askLibrary.addImages(added);
+	}
+
+	async function onPickFiles(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const added = await readImageFiles(input.files, askLibrary.images.length);
+		if (added.length) askLibrary.addImages(added);
+		input.value = '';
+	}
 
 	// The dashboard's compact "Ask the Library" preview card — the full
 	// conversation (and the modal that shows it) lives in the shared
@@ -46,23 +62,32 @@
 	{/if}
 
 	<form class="al-composer" onsubmit={submit}>
+		<ImagePreviewStrip bind:images={askLibrary.images} disabled={askLibrary.asking} />
 		<textarea
 			rows="2"
-			placeholder="Ask the knowledge library…"
+			placeholder="Ask the knowledge library or paste an image (Ctrl/⌘+V)…"
 			bind:value={askLibrary.question}
 			disabled={askLibrary.asking}
+			onpaste={onPaste}
 			onkeydown={(e) => {
 				if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(e); }
 			}}
 		></textarea>
 		<div class="al-composer-row">
-			<div class="al-mode-toggle">
-				<button type="button" class:on={askLibrary.retrievalMode === 'general_lookup'} disabled={askLibrary.asking}
-					onclick={() => (askLibrary.retrievalMode = 'general_lookup')}>General lookup</button>
-				<button type="button" class:on={askLibrary.retrievalMode === 'deep_research'} disabled={askLibrary.asking}
-					onclick={() => (askLibrary.retrievalMode = 'deep_research')}>Deep research</button>
+			<div class="al-composer-left">
+				<div class="al-mode-toggle">
+					<button type="button" class:on={askLibrary.retrievalMode === 'general_lookup'} disabled={askLibrary.asking}
+						onclick={() => (askLibrary.retrievalMode = 'general_lookup')}>General lookup</button>
+					<button type="button" class:on={askLibrary.retrievalMode === 'deep_research'} disabled={askLibrary.asking}
+						onclick={() => (askLibrary.retrievalMode = 'deep_research')}>Deep research</button>
+				</div>
+				<input bind:this={fileEl} type="file" accept="image/*" multiple hidden onchange={onPickFiles} />
+				<button type="button" class="al-attach-btn" disabled={askLibrary.asking || askLibrary.images.length >= 4}
+					onclick={() => fileEl?.click()} title="Attach or paste image">
+					<Icon name="upload" size={13} /> Image
+				</button>
 			</div>
-			<button type="submit" class="al-send" disabled={askLibrary.asking || !askLibrary.question.trim()}>
+			<button type="submit" class="al-send" disabled={askLibrary.asking || (!askLibrary.question.trim() && askLibrary.images.length === 0)}>
 				<Icon name="chevron" size={14} />Ask
 			</button>
 		</div>
@@ -103,6 +128,14 @@
 		background: var(--panel); color: var(--ink); padding: .55rem .7rem; font: inherit; font-size: var(--text-sm);
 	}
 	.al-composer-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+	.al-composer-left { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+	.al-attach-btn {
+		display: inline-flex; align-items: center; gap: .3rem; border: 1px solid var(--line);
+		background: var(--panel-2); color: var(--ink-2); border-radius: 999px; padding: .28rem .6rem;
+		font-size: var(--text-xs); font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+	}
+	.al-attach-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--ink); }
+	.al-attach-btn:disabled { opacity: .45; cursor: not-allowed; }
 	.al-mode-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; flex-shrink: 0; }
 	.al-mode-toggle button {
 		border: none; background: none; color: var(--ink-2); font-size: var(--text-xs); padding: .3rem .65rem;

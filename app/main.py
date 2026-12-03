@@ -3389,6 +3389,42 @@ class MeConsult(BaseModel):
     # above the grade bar, unchanged from before this existed.
     folder: str = ""
     topic: str = ""
+    images: list[str] = []
+
+
+_DATA_URL_IMAGE_RE = re.compile(r"^data:(image/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
+
+
+def _merge_question_with_images(display_question: str, images: list[str]) -> str:
+    """Decode up to 4 pasted/attached base64 data-URL images, extract text,
+    handwriting, and chart/biomarker values via Hybrid OCR, and append them
+    to the retrieval/reasoner prompt."""
+    if not images:
+        return display_question
+    import base64
+    from .ingestion.ocr import ocr_image
+
+    extracted_parts: list[str] = []
+    for idx, data_url in enumerate(images[:4], 1):
+        m = _DATA_URL_IMAGE_RE.match((data_url or "").strip())
+        if not m:
+            continue
+        media_type = m.group(1).lower()
+        if media_type == "image/jpg":
+            media_type = "image/jpeg"
+        try:
+            raw = base64.b64decode(m.group(2), validate=True)
+        except Exception:
+            continue
+        if not raw or len(raw) > 10 * 1024 * 1024:
+            continue
+        text = ocr_image(raw, media_type, prefer_local=False)
+        if text:
+            extracted_parts.append(f"[Image {idx}]\n{text}")
+    if not extracted_parts:
+        return display_question
+    joined = "\n\n".join(extracted_parts)
+    return f"{display_question}\n\n[Attached image content:\n{joined}]"
 
 
 def _cap_chunks_per_document(accumulated: list[dict], max_per_document: int) -> list[dict]:
@@ -3449,7 +3485,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     any AI-team call runs (missing key, unknown client/session) is checked
     up front and raised as a normal HTTPException, so those keep their 400/404
     status codes instead of being buried inside the stream."""
-    if not body.question.strip():
+    if not body.question.strip() and not body.images:
         # Previously ran (and billed) the full Librarian -> Specialist ->
         # Checker pipeline on a blank submission (specs/v4/04-known-
         # issues.md#m12).
@@ -3478,7 +3514,8 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     if patient is None:
         raise HTTPException(404, "no such client")
 
-    raw_question = body.question.strip()
+    display_question = body.question.strip() or f"[{len(body.images)} attached image{'s' if len(body.images) != 1 else ''}]"
+    raw_question = _merge_question_with_images(display_question, body.images)
     session_id = body.session_id
     if session_id and vault.get_session(practitioner_id, session_id) is None:
         raise HTTPException(404, "no such consultation")
@@ -3504,7 +3541,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
         # round-trip before retrieval even begins.
         init_summary = reasoner.format_deterministic_consult_summary(history_data, now_ts)
         session_id = vault.create_session(
-            practitioner_id, body.client_id, raw_question, initial_summary=init_summary, started_at=now_ts
+            practitioner_id, body.client_id, display_question, initial_summary=init_summary, started_at=now_ts
         )["id"]
         background_tasks.add_task(
             _auto_draft_session_documents, practitioner_id, body.client_id, session_id,
@@ -3513,7 +3550,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     else:
         existing = vault.get_session(practitioner_id, session_id)
         if existing and existing.get("title") == "Consultation Session":
-            vault.update_session_title(practitioner_id, session_id, raw_question)
+            vault.update_session_title(practitioner_id, session_id, display_question)
 
     history = vault.session_history(practitioner_id, session_id)[-6:]
     session_rec = vault.get_session(practitioner_id, session_id)
@@ -3885,7 +3922,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
             # of documents, not individual passages.
             "searched": list(_dedupe_searched_documents(traversal.accumulated, cited_k).values()),
         }
-        vault.add_turn(practitioner_id, session_id, body.question, answer_text,
+        vault.add_turn(practitioner_id, session_id, display_question, answer_text,
                       {k: v for k, v in result.items()
                        if k not in ("event", "answer", "session_id")})
         yield _sse(result)
@@ -3904,12 +3941,13 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
 # never a client, since the whole point is answering with no client data.
 
 class LibraryChatIn(BaseModel):
-    question: str
+    question: str = ""
     retrieval_mode: str = "general_lookup"
     folder: str = ""
     topic: str = ""
     continue_history: bool = False
     thread_id: str | None = None
+    images: list[str] = []
 
 
 def _neutral_patient_context() -> PatientContext:
@@ -3942,7 +3980,7 @@ def me_delete_library_chat_thread(thread_id: str, session: dict = Depends(auth.r
 
 @app.post("/api/me/library-chat")
 def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pro_practitioner)):
-    if not body.question.strip():
+    if not body.question.strip() and not body.images:
         raise HTTPException(400, "Question cannot be empty.")
     practitioner_id = session["id"]
     patient = _neutral_patient_context()
@@ -3954,7 +3992,8 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
     # separate `history` parameter yet) — sourced from the persisted
     # library_chat_turns instead of a session's own turns, and bounded to
     # the last few so an old research thread doesn't balloon every prompt.
-    raw_question = body.question.strip()
+    display_question = body.question.strip() or f"[{len(body.images)} attached image{'s' if len(body.images) != 1 else ''}]"
+    raw_question = _merge_question_with_images(display_question, body.images)
     active_thread_id = body.thread_id or (str(uuid.uuid4()) if not body.continue_history else None)
     if body.thread_id:
         prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6, thread_id=body.thread_id)
@@ -4116,12 +4155,12 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
         ]
         searched = list(_dedupe_searched_documents(traversal.accumulated, cited_k).values())
         turn = core_store.add_library_chat_turn(
-            practitioner_id, body.question, answer_text, sources, searched,
+            practitioner_id, display_question, answer_text, sources, searched,
             body.retrieval_mode, thread_id=active_thread_id,
         )
         yield _sse({
             "event": "result", "id": turn["id"], "thread_id": turn["thread_id"],
-            "question": body.question, "answer": answer_text,
+            "question": display_question, "answer": answer_text,
             "check": verdict, "sources": sources, "searched": searched,
             "total_input_tokens": total_input_tokens, "total_output_tokens": total_output_tokens,
             "step_times": step_times, "total_time_s": round(sum(step_times.values()), 2),

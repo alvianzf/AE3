@@ -53,7 +53,8 @@ export async function* streamConsult(
 	signal?: AbortSignal,
 	retrievalMode: RetrievalMode = 'general_lookup',
 	folder = '',
-	topic = ''
+	topic = '',
+	images: string[] = []
 ): AsyncGenerator<ConsultEvent> {
 	// `signal` lets the caller stop reading (e.g. on navigating away) so the
 	// browser closes the connection — the backend's StreamingResponse then
@@ -72,7 +73,8 @@ export async function* streamConsult(
 			session_id: sessionId || undefined,
 			retrieval_mode: retrievalMode,
 			folder: folder || undefined,
-			topic: topic || undefined
+			topic: topic || undefined,
+			images: images.length ? images : undefined
 		}),
 		signal
 	});

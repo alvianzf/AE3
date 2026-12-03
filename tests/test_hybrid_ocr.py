@@ -52,6 +52,16 @@ class HybridOcrTests(unittest.TestCase):
         # Page with embedded images must route with prefer_local=False (Vision VLM)
         m_ocr.assert_called_once_with(b"png-bytes", "image/png", prefer_local=False)
 
+    def test_merge_question_with_images_decodes_and_appends_ocr(self):
+        import base64
+        from app.main import _merge_question_with_images
+        data_url = "data:image/png;base64," + base64.b64encode(b"pngdata").decode("ascii")
+        with patch("app.ingestion.ocr.ocr_image", return_value="Cortisol 18 ng/mg, 16-OH-E1 elevated") as m_ocr:
+            merged = _merge_question_with_images("Interpret this lab", [data_url])
+        self.assertIn("Interpret this lab", merged)
+        self.assertIn("Cortisol 18 ng/mg, 16-OH-E1 elevated", merged)
+        m_ocr.assert_called_once_with(b"pngdata", "image/png", prefer_local=False)
+
 
 if __name__ == "__main__":
     unittest.main()
