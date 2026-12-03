@@ -25,7 +25,7 @@
 		</div>
 	</div>
 
-	{#if !askLibrary.historyTurns.length}
+	{#if !askLibrary.threads.length}
 		<div class="al-empty">
 			<p class="hint">Try asking, or type your own question below.</p>
 			<div class="chip-row">
@@ -35,16 +35,14 @@
 			</div>
 		</div>
 	{:else}
-		{@const last = askLibrary.historyTurns[askLibrary.historyTurns.length - 1]}
-		<button type="button" class="al-preview" onclick={() => askLibrary.openHistory()} title="Click to continue this conversation">
-			<span class="al-q">{last.question}</span>
-			<span class="al-a">{(last.answer ?? '').replace(/[#*_`[\]]/g, '').slice(0, 220)}…</span>
-			{#if last.searched?.length}
-				<span class="al-meta">{last.searched.length} sources searched · Click to continue</span>
-			{:else}
-				<span class="al-meta">Click to continue last conversation</span>
-			{/if}
-		</button>
+		<div class="al-history-list">
+			{#each askLibrary.threads.slice(0, 3) as th (th.thread_id)}
+				<button type="button" class="al-preview" onclick={() => askLibrary.selectThread(th.thread_id)}>
+					<span class="al-q">{th.title}</span>
+					<span class="al-meta">{th.turn_count} {th.turn_count === 1 ? 'turn' : 'turns'} · Click to continue</span>
+				</button>
+			{/each}
+		</div>
 	{/if}
 
 	<form class="al-composer" onsubmit={submit}>
@@ -89,6 +87,7 @@
 	}
 	.example-chip:hover { border-color: var(--accent); }
 
+	.al-history-list { display: flex; flex-direction: column; gap: .4rem; }
 	.al-preview {
 		display: flex; flex-direction: column; gap: .25rem; text-align: left; border: 1px solid var(--line);
 		background: var(--panel-2); border-radius: 12px; padding: .75rem .9rem; cursor: pointer; color: inherit;

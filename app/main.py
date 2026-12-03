@@ -3909,6 +3909,7 @@ class LibraryChatIn(BaseModel):
     folder: str = ""
     topic: str = ""
     continue_history: bool = False
+    thread_id: str | None = None
 
 
 def _neutral_patient_context() -> PatientContext:
@@ -3921,8 +3922,22 @@ def _neutral_patient_context() -> PatientContext:
 
 
 @app.get("/api/me/library-chat")
-def me_list_library_chat(session: dict = Depends(auth.require_pro_practitioner)) -> list[dict]:
-    return core_store.list_library_chat_turns(session["id"])
+def me_list_library_chat(
+    thread_id: str | None = None,
+    session: dict = Depends(auth.require_pro_practitioner),
+) -> list[dict]:
+    return core_store.list_library_chat_turns(session["id"], thread_id=thread_id)
+
+
+@app.get("/api/me/library-chat/threads")
+def me_list_library_chat_threads(session: dict = Depends(auth.require_pro_practitioner)) -> list[dict]:
+    return core_store.list_library_chat_threads(session["id"])
+
+
+@app.delete("/api/me/library-chat/threads/{thread_id}")
+def me_delete_library_chat_thread(thread_id: str, session: dict = Depends(auth.require_pro_practitioner)) -> dict:
+    core_store.delete_library_chat_thread(session["id"], thread_id)
+    return {"ok": True}
 
 
 @app.post("/api/me/library-chat")
@@ -3940,7 +3955,13 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
     # library_chat_turns instead of a session's own turns, and bounded to
     # the last few so an old research thread doesn't balloon every prompt.
     raw_question = body.question.strip()
-    prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6) if body.continue_history else []
+    active_thread_id = body.thread_id or (str(uuid.uuid4()) if not body.continue_history else None)
+    if body.thread_id:
+        prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6, thread_id=body.thread_id)
+    elif body.continue_history:
+        prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6)
+    else:
+        prior_turns = []
     history_parts = [
         f"Earlier Q: {t['question']} -> A: {(t['answer'] or '')[:220]}"
         for t in prior_turns[:-2]
@@ -4095,9 +4116,12 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
         ]
         searched = list(_dedupe_searched_documents(traversal.accumulated, cited_k).values())
         turn = core_store.add_library_chat_turn(
-            practitioner_id, body.question, answer_text, sources, searched, body.retrieval_mode)
+            practitioner_id, body.question, answer_text, sources, searched,
+            body.retrieval_mode, thread_id=active_thread_id,
+        )
         yield _sse({
-            "event": "result", "id": turn["id"], "question": body.question, "answer": answer_text,
+            "event": "result", "id": turn["id"], "thread_id": turn["thread_id"],
+            "question": body.question, "answer": answer_text,
             "check": verdict, "sources": sources, "searched": searched,
             "total_input_tokens": total_input_tokens, "total_output_tokens": total_output_tokens,
             "step_times": step_times, "total_time_s": round(sum(step_times.values()), 2),

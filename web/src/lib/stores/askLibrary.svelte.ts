@@ -1,10 +1,7 @@
-// Shared "Ask the Library" conversation state — a single module-level
-// store (not per-component state) specifically so the dashboard's
-// compact preview card and the global Rail button (every practitioner
-// page) open and drive the SAME conversation, not two independent ones.
-// The modal itself (AskLibraryModal.svelte) is mounted once, at the
-// practitioner layout level, so it survives navigation between pages.
-import { get } from '$lib/api';
+// Shared "Ask the Library" conversation state — supports multiple
+// independent conversation threads (like ChatGPT/Claude/Gemini) while
+// starting fresh on new searches unless a user explicitly selects a thread.
+import { del, get } from '$lib/api';
 import { streamLibraryChat, type LibraryRetrievalMode } from '$lib/libraryChatStream';
 
 export const AGENT_LABELS: Record<string, string> = {
@@ -21,26 +18,32 @@ export const EXAMPLES = [
 	'Thyroid panel reference ranges across labs'
 ];
 
+export interface LibraryThread {
+	thread_id: string;
+	title: string;
+	last_question: string;
+	turn_count: number;
+	updated_at: string;
+}
+
 let turns = $state<any[]>([]);
-let historyTurns = $state<any[]>([]);
-let continueHistory = $state(false);
+let threads = $state<LibraryThread[]>([]);
+let activeThreadId = $state<string | null>(null);
 let loadedHistory = $state(false);
+let loadingThread = $state(false);
 let question = $state('');
 let asking = $state(false);
 let expanded = $state(false);
 let retrievalMode = $state<LibraryRetrievalMode>('general_lookup');
 let steps = $state<{ agent: string; status: 'running' | 'done' | 'error'; progress?: string }[]>([]);
 let streamingAnswer = $state('');
-// Raw, unverified chain-of-thought (reasoning_delta events) — see
-// consultStream.ts's identical pattern for the rationale. Shown only
-// until real answer text starts, never persisted into `turns`.
 let streamingThinking = $state('');
 let abortController: AbortController | null = null;
 
-async function loadHistory() {
-	if (loadedHistory) return;
+async function loadHistory(force = false) {
+	if (loadedHistory && !force) return;
 	try {
-		historyTurns = await get(fetch, '/me/library-chat');
+		threads = await get(fetch, '/me/library-chat/threads');
 	} catch {
 		/* dashboard/modal still work with empty history if this fails */
 	} finally {
@@ -53,16 +56,40 @@ function open() {
 	loadHistory();
 }
 
-function openHistory() {
-	turns = [...historyTurns];
-	continueHistory = true;
+async function selectThread(threadId: string) {
+	if (asking) return;
+	activeThreadId = threadId;
 	expanded = true;
+	loadingThread = true;
+	streamingAnswer = '';
+	streamingThinking = '';
+	try {
+		turns = await get(fetch, `/me/library-chat?thread_id=${encodeURIComponent(threadId)}`);
+	} catch {
+		turns = [];
+	} finally {
+		loadingThread = false;
+	}
 	loadHistory();
 }
 
+async function deleteThread(threadId: string, e?: Event) {
+	e?.stopPropagation();
+	try {
+		await del(fetch, `/me/library-chat/threads/${encodeURIComponent(threadId)}`);
+		threads = threads.filter((t) => t.thread_id !== threadId);
+		if (activeThreadId === threadId) {
+			startFresh();
+		}
+	} catch {
+		/* ignore */
+	}
+}
+
 function startFresh() {
+	if (asking) return;
+	activeThreadId = null;
 	turns = [];
-	continueHistory = false;
 	streamingAnswer = '';
 	streamingThinking = '';
 }
@@ -71,19 +98,12 @@ function close() {
 	expanded = false;
 }
 
-// Found live, 2026-12-02: this store is module-level state (deliberately,
-// per the top-of-file comment — so the Rail button and dashboard card
-// share one conversation), which also means it survives a logout. The
-// Rail's logout only does a client-side `goto()`, not a full page
-// reload, so `turns`/`loadedHistory` stayed in memory across accounts —
-// a superadmin logging out and into a different admin account saw the
-// first account's "Ask the Library" history until a hard refresh.
-// Called from Rail.svelte's logout handler, before navigating away.
 function reset() {
 	turns = [];
-	historyTurns = [];
-	continueHistory = false;
+	threads = [];
+	activeThreadId = null;
 	loadedHistory = false;
+	loadingThread = false;
 	question = '';
 	asking = false;
 	expanded = false;
@@ -104,15 +124,23 @@ async function ask(e?: Event) {
 	const askedQuestion = question;
 	question = '';
 	asking = true;
-	expanded = true; // submitting always opens the full view — never grow a compact card in place
+	expanded = true;
 	steps = [];
 	streamingAnswer = '';
 	streamingThinking = '';
 	abortController = new AbortController();
 	let gotResult = false;
 	try {
-		const shouldContinue = continueHistory || turns.length > 0;
-		for await (const ev of streamLibraryChat(askedQuestion, retrievalMode, abortController.signal, '', '', shouldContinue)) {
+		const shouldContinue = Boolean(activeThreadId) || turns.length > 0;
+		for await (const ev of streamLibraryChat(
+			askedQuestion,
+			retrievalMode,
+			abortController.signal,
+			'',
+			'',
+			shouldContinue,
+			activeThreadId
+		)) {
 			if (ev.event === 'agent_start') {
 				steps = [...steps, { agent: ev.agent, status: 'running' }];
 			} else if (ev.event === 'agent_progress') {
@@ -129,11 +157,11 @@ async function ask(e?: Event) {
 				streamingAnswer += ev.text;
 			} else if (ev.event === 'result') {
 				gotResult = true;
+				if (ev.thread_id) activeThreadId = ev.thread_id;
 				turns = [...turns, ev];
-				historyTurns = [...historyTurns, ev];
-				continueHistory = true;
 				streamingAnswer = '';
 				streamingThinking = '';
+				loadHistory(true);
 			} else if (ev.event === 'error') {
 				steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'error' } : s));
 				streamingAnswer = `_${ev.message}_`;
@@ -155,8 +183,10 @@ async function ask(e?: Event) {
 
 export const askLibrary = {
 	get turns() { return turns; },
-	get historyTurns() { return historyTurns; },
+	get threads() { return threads; },
+	get activeThreadId() { return activeThreadId; },
 	get loadedHistory() { return loadedHistory; },
+	get loadingThread() { return loadingThread; },
 	get question() { return question; },
 	set question(v: string) { question = v; },
 	get asking() { return asking; },
@@ -168,7 +198,8 @@ export const askLibrary = {
 	get streamingThinking() { return streamingThinking; },
 	loadHistory,
 	open,
-	openHistory,
+	selectThread,
+	deleteThread,
 	startFresh,
 	close,
 	useExample,

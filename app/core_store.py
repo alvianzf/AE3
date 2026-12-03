@@ -304,6 +304,7 @@ def ensure_schema() -> None:
             CREATE TABLE IF NOT EXISTS library_chat_turns (
                 id TEXT PRIMARY KEY,
                 practitioner_id TEXT NOT NULL REFERENCES practitioners(id),
+                thread_id TEXT,
                 question TEXT NOT NULL,
                 answer TEXT NOT NULL,
                 sources_json TEXT NOT NULL DEFAULT '[]',
@@ -311,8 +312,11 @@ def ensure_schema() -> None:
                 retrieval_mode TEXT NOT NULL DEFAULT 'general_lookup',
                 created_at TEXT NOT NULL
             );
+            ALTER TABLE library_chat_turns ADD COLUMN IF NOT EXISTS thread_id TEXT;
             CREATE INDEX IF NOT EXISTS library_chat_by_practitioner
                 ON library_chat_turns(practitioner_id, created_at);
+            CREATE INDEX IF NOT EXISTS library_chat_by_thread
+                ON library_chat_turns(practitioner_id, thread_id, created_at);
             """
         )
         # Every deployment needs at least one superadmin able to manage
@@ -459,34 +463,51 @@ def save_retrieval_trajectory(*, question: str, tool_calls: list[dict],
 
 def add_library_chat_turn(
     practitioner_id: str, question: str, answer: str, sources: list[dict],
-    searched: list[dict], retrieval_mode: str,
+    searched: list[dict], retrieval_mode: str, thread_id: str | None = None,
 ) -> dict:
     """One "Ask the Library" turn — persisted (not ephemeral) per explicit
     product decision, scoped to the practitioner only, never a client."""
+    tid = thread_id or str(uuid.uuid4())
     row = {
-        "id": str(uuid.uuid4()), "practitioner_id": practitioner_id, "question": question,
-        "answer": answer, "sources_json": json.dumps(sources), "searched_json": json.dumps(searched),
+        "id": str(uuid.uuid4()), "practitioner_id": practitioner_id, "thread_id": tid,
+        "question": question, "answer": answer,
+        "sources_json": json.dumps(sources), "searched_json": json.dumps(searched),
         "retrieval_mode": retrieval_mode, "created_at": _now(),
     }
     with core_connection() as conn:
         conn.execute(
             "INSERT INTO library_chat_turns "
-            "(id, practitioner_id, question, answer, sources_json, searched_json, "
-            "retrieval_mode, created_at) VALUES (%(id)s, %(practitioner_id)s, %(question)s, "
+            "(id, practitioner_id, thread_id, question, answer, sources_json, searched_json, "
+            "retrieval_mode, created_at) VALUES (%(id)s, %(practitioner_id)s, %(thread_id)s, %(question)s, "
             "%(answer)s, %(sources_json)s, %(searched_json)s, %(retrieval_mode)s, %(created_at)s)",
             row,
         )
     return {**row, "sources": sources, "searched": searched}
 
 
-def list_library_chat_turns(practitioner_id: str, limit: int = 50) -> list[dict]:
+def list_library_chat_turns(practitioner_id: str, limit: int = 50, thread_id: str | None = None) -> list[dict]:
     with core_connection() as conn:
-        rows = conn.execute(
-            "SELECT id, question, answer, sources_json, searched_json, retrieval_mode, created_at "
-            "FROM library_chat_turns WHERE practitioner_id = %s "
-            "ORDER BY created_at DESC LIMIT %s",
-            (practitioner_id, limit),
-        ).fetchall()
+        if thread_id == "legacy":
+            rows = conn.execute(
+                "SELECT id, thread_id, question, answer, sources_json, searched_json, retrieval_mode, created_at "
+                "FROM library_chat_turns WHERE practitioner_id = %s AND thread_id IS NULL "
+                "ORDER BY created_at DESC LIMIT %s",
+                (practitioner_id, limit),
+            ).fetchall()
+        elif thread_id:
+            rows = conn.execute(
+                "SELECT id, thread_id, question, answer, sources_json, searched_json, retrieval_mode, created_at "
+                "FROM library_chat_turns WHERE practitioner_id = %s AND thread_id = %s "
+                "ORDER BY created_at DESC LIMIT %s",
+                (practitioner_id, thread_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, thread_id, question, answer, sources_json, searched_json, retrieval_mode, created_at "
+                "FROM library_chat_turns WHERE practitioner_id = %s "
+                "ORDER BY created_at DESC LIMIT %s",
+                (practitioner_id, limit),
+            ).fetchall()
     turns = []
     for r in rows:
         d = dict(r)
@@ -495,6 +516,42 @@ def list_library_chat_turns(practitioner_id: str, limit: int = 50) -> list[dict]
         turns.append(d)
     turns.reverse()  # chronological (oldest first), same order a chat thread reads in
     return turns
+
+
+def list_library_chat_threads(practitioner_id: str, limit: int = 30) -> list[dict]:
+    """List distinct Ask-the-Library conversation threads newest-first."""
+    with core_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                COALESCE(thread_id, 'legacy') AS thread_id,
+                (ARRAY_AGG(question ORDER BY created_at ASC))[1] AS title,
+                (ARRAY_AGG(question ORDER BY created_at DESC))[1] AS last_question,
+                COUNT(*) AS turn_count,
+                MAX(created_at) AS updated_at
+            FROM library_chat_turns
+            WHERE practitioner_id = %s
+            GROUP BY COALESCE(thread_id, 'legacy')
+            ORDER BY MAX(created_at) DESC
+            LIMIT %s
+            """,
+            (practitioner_id, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_library_chat_thread(practitioner_id: str, thread_id: str) -> None:
+    with core_connection() as conn:
+        if thread_id == "legacy":
+            conn.execute(
+                "DELETE FROM library_chat_turns WHERE practitioner_id = %s AND thread_id IS NULL",
+                (practitioner_id,),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM library_chat_turns WHERE practitioner_id = %s AND thread_id = %s",
+                (practitioner_id, thread_id),
+            )
 
 
 def log(actor: str, action: str, detail: str) -> None:

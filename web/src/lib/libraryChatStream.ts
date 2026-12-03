@@ -30,6 +30,7 @@ export type LibraryChatEvent =
 	| {
 			event: 'result';
 			id: string;
+			thread_id?: string;
 			question: string;
 			answer: string;
 			check: { verdict: string; unsupported?: string[] } | null;
@@ -51,7 +52,8 @@ export async function* streamLibraryChat(
 	signal?: AbortSignal,
 	folder = '',
 	topic = '',
-	continueHistory = false
+	continueHistory = false,
+	threadId: string | null = null
 ): AsyncGenerator<LibraryChatEvent> {
 	const res = await fetch(`${PUBLIC_API_BASE}/api/me/library-chat`, {
 		method: 'POST',
@@ -62,7 +64,8 @@ export async function* streamLibraryChat(
 			retrieval_mode: retrievalMode,
 			folder: folder || undefined,
 			topic: topic || undefined,
-			continue_history: continueHistory
+			continue_history: continueHistory,
+			thread_id: threadId || undefined
 		}),
 		signal
 	});
