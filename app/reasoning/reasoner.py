@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from ..clients.llm_client import NO_THINKING, LLMClient, Role, get_client
 from ..graph import store
 from ..patient.context import PatientContext
+from ..retrieval.pgvector_store import is_source_listing_query
 from ..retrieval.traversal import TraversalResult
 
 # moonshotai/Kimi-K3's hidden chain-of-thought pass cost 30-120s+ per
@@ -134,7 +135,12 @@ REASONER_SYSTEM = (
     "acting on the answer — only include this if something genuinely needs "
     "confirming, not as a rote checklist.\n"
     "## Next steps\n"
-    "A short bullet list of concrete next actions for the practitioner."
+    "A short bullet list of concrete next actions for the practitioner.\n\n"
+    "Exception for source-listing queries: if the practitioner asks to find, "
+    "list, or show sources, books, papers, or documents (e.g. 'Find all sources "
+    "from Sara Gottfried'), list EVERY distinct matching source document present "
+    "in the context by its exact title with its inline citation [n] and trust "
+    "score — do not replace the list with a biographical description of the author."
 )
 
 
@@ -153,6 +159,27 @@ def _label(node: dict) -> str:
     return f"(entity, {store.node_type(node)}: {node.get('name', node.get('id'))})"
 
 
+def _unique_sources_header(question: str, accumulated: list[dict]) -> str:
+    if not accumulated or not is_source_listing_query(question):
+        return ""
+    seen: set[str] = set()
+    lines: list[str] = []
+    for i, node in enumerate(accumulated):
+        if not store.is_chunk(node):
+            continue
+        doc_key = node.get("document_id") or node.get("document_title") or ""
+        if not doc_key or doc_key in seen:
+            continue
+        seen.add(doc_key)
+        title = node.get("document_title", "unknown")
+        grade = node.get("grade")
+        trust = f" (trust {grade}/10)" if grade is not None else ""
+        lines.append(f"- [{i + 1}] {title}{trust}")
+    if not lines:
+        return ""
+    return "Unique source documents retrieved (list every matching source with its [n] citation):\n" + "\n".join(lines) + "\n\n"
+
+
 def _build_answer_prompt(question: str, patient: PatientContext, traversal: TraversalResult,
                          unsupported: list[str] | None, pattern_context: str | None) -> str:
     """Shared by answer() and answer_streaming() below — the exact same
@@ -166,7 +193,8 @@ def _build_answer_prompt(question: str, patient: PatientContext, traversal: Trav
     supplied, so a flagged sentence can only be tied to context already
     given, or removed."""
     if traversal.accumulated:
-        block = "\n\n".join(
+        header = _unique_sources_header(question, traversal.accumulated)
+        block = header + "\n\n".join(
             f"[{i + 1}] {_label(node)}" for i, node in enumerate(traversal.accumulated)
         )
     else:
@@ -365,14 +393,23 @@ LIBRARY_CHAT_SYSTEM = (
     "'Confirm with client' or 'Next steps' — there is no client here, "
     "just the question and the library. Use headings only if the "
     "answer's own content genuinely calls for them (e.g. distinct "
-    "topics), never as a fixed template."
+    "topics), never as a fixed template.\n\n"
+    "Source-listing queries: When the user asks to find, list, or show "
+    "sources, books, papers, or documents (e.g. 'Find all sources from "
+    "Sara Gottfried' or 'What sources cover X?'), list EVERY distinct "
+    "matching source document present in the context by its exact title "
+    "with its inline citation [n] and trust score (and a one-line summary "
+    "of what that source covers if evident from the passages). NEVER "
+    "respond with only a biographical description of the author instead "
+    "of listing the sources."
 )
 
 
 def _build_library_prompt(question: str, traversal: TraversalResult,
                           pattern_context: str | None) -> str:
     if traversal.accumulated:
-        block = "\n\n".join(
+        header = _unique_sources_header(question, traversal.accumulated)
+        block = header + "\n\n".join(
             f"[{i + 1}] {_label(node)}" for i, node in enumerate(traversal.accumulated)
         )
     else:

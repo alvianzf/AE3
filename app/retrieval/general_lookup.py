@@ -15,7 +15,7 @@ from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
 from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
-from .pgvector_store import search, search_fulltext, search_titles
+from .pgvector_store import is_source_listing_query, search, search_fulltext, search_titles
 from .seed_search import form_search_query
 from .traversal import TraversalResult
 
@@ -250,22 +250,29 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
             for sq in sub_queries
         ]
         results = [f.result() for f in futures]
+    listing_query = is_source_listing_query(question)
     seen_ids: set[str] = set()
     accumulated = []
+    title_candidates = []
     try:
         title_rows = search_titles(
-            question, accessible_private_ids=accessible_private_ids,
+            question,
+            max_docs=25 if listing_query else 8,
+            chunks_per_doc=1 if listing_query else 2,
+            accessible_private_ids=accessible_private_ids,
             folder=folder, topic=topic,
         )
         for r in title_rows:
             if r["id"] in seen_ids:
                 continue
             seen_ids.add(r["id"])
-            accumulated.append({
+            item = {
                 "id": r["id"], "text": r["text"], "document_title": r["document_title"],
                 "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
                 "page_start": r["page_start"], "page_end": r["page_end"],
-            })
+            }
+            title_candidates.append(item)
+            accumulated.append(item)
     except Exception:
         pass
     query_usage = dict(decompose_usage)
@@ -294,7 +301,12 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     if len(accumulated) > 1:
         reranked, rerank_usage = rerank(question, patient, accumulated)
         if reranked:
-            accumulated = reranked
+            if listing_query and title_candidates:
+                reranked_ids = {c["id"] for c in reranked}
+                pinned = [c for c in title_candidates if c["id"] not in reranked_ids]
+                accumulated = [*pinned, *reranked]
+            else:
+                accumulated = reranked
     else:
         rerank_usage = {"input_tokens": 0, "output_tokens": 0}
     query_usage = {

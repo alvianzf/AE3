@@ -353,12 +353,31 @@ def _score_title_match(q_tokens: list[str], title: str) -> float:
     return score if len(q_tokens) == 1 else 0.0
 
 
+_SOURCE_LIST_RE = None
+
+
+def is_source_listing_query(query: str) -> bool:
+    """True when the user is asking to find/list sources, books, papers, or
+    documents (e.g. 'Find all sources from Sara Gottfried') rather than asking a
+    clinical question about their content."""
+    import re
+    global _SOURCE_LIST_RE
+    if _SOURCE_LIST_RE is None:
+        _SOURCE_LIST_RE = re.compile(
+            r"\b(find|list|show|give|get|what|which|all)\b.*\b"
+            r"(sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?)\b",
+            re.IGNORECASE,
+        )
+    return bool(_SOURCE_LIST_RE.search(query or ""))
+
+
 def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
                   accessible_private_ids: set[str] | None = None,
                   folder: str = "", topic: str = "") -> list[dict]:
     """Fuzzy title/author lookup so queries like 'find all sources from Sara G'
     match 'The Hormone Cure — Sara Gottfried, MD' even when the author's name
-    is only in `document_title` and abbreviated/slightly misspelled."""
+    is only in `document_title` (or Neo4j `doc.author`) and abbreviated/slightly
+    misspelled."""
     import re
     raw_tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
     q_tokens = [t for t in raw_tokens if t not in _TITLE_STOPWORDS]
@@ -374,6 +393,18 @@ def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
         filters.append("%s = ANY(topics)")
         params.append(topic)
     where = " AND ".join(filters)
+
+    author_by_doc: dict[str, str] = {}
+    try:
+        from ..graph import store as _graph_store
+        with _graph_store.session() as s:
+            for rec in s.run("MATCH (doc:Document) RETURN doc.id AS id, coalesce(doc.author, '') AS author, coalesce(doc.origin, '') AS origin"):
+                extra = f"{rec['author']} {rec['origin']}".strip()
+                if extra:
+                    author_by_doc[rec["id"]] = extra
+    except Exception:
+        pass
+
     with core_connection() as conn:
         doc_rows = conn.execute(
             f"SELECT DISTINCT document_id, document_title, grade FROM chunk_embeddings WHERE {where}",
@@ -381,7 +412,8 @@ def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
         ).fetchall()
         scored = []
         for r in doc_rows:
-            s = _score_title_match(q_tokens, r["document_title"])
+            searchable = f"{r['document_title']} {author_by_doc.get(r['document_id'], '')}".strip()
+            s = _score_title_match(q_tokens, searchable)
             if s > 0:
                 scored.append((s, r["document_id"]))
         if not scored:
