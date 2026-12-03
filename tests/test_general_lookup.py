@@ -402,6 +402,66 @@ class LookupDecompositionTests(unittest.TestCase):
         self.assertIn("progesterone~1", _fuzzy_lucene_query("progesterone TSH"))
         self.assertIn("TSH*", _fuzzy_lucene_query("progesterone TSH"))
 
+    def test_source_listing_query_detection_and_token_extraction(self):
+        from app.retrieval.pgvector_store import _extract_title_tokens, _score_title_match, is_source_listing_query
+        positive_queries = [
+            "Find all sources from Sara Gottfried",
+            "List all books by Sara G",
+            "Do we have anything by Dr. Sara Gottfried?",
+            "What did Sara Gottfried write?",
+            "Sara Gottfried's books",
+            "Sources on PCOS",
+            "What guidelines cover hypothyroidism?",
+            "Show me everything from Lara Briden",
+            "List all sources in the library",
+            "Who wrote The Hormone Cure?",
+        ]
+        for q in positive_queries:
+            self.assertTrue(is_source_listing_query(q), f"Expected source-listing query: {q!r}")
+
+        negative_queries = [
+            "What does Sara Gottfried say about progesterone?",
+            "How to interpret low free T3?",
+            "Should this patient take magnesium glycinate?",
+        ]
+        for q in negative_queries:
+            self.assertFalse(is_source_listing_query(q), f"Did not expect source-listing query: {q!r}")
+
+        # Possessives, honorifics, and stopwords should not break author/title matching
+        self.assertEqual(_extract_title_tokens("Dr. Sara Gottfried's books"), ["sara", "gottfried"])
+        self.assertEqual(_extract_title_tokens("List all sources in the library"), [])
+        self.assertGreater(
+            _score_title_match(_extract_title_tokens("Dr. Sara Gottfried's books"), "The Hormone Cure — Sara Gottfried, MD"),
+            0.0,
+        )
+
+    def test_source_listing_pins_title_matches_past_rerank(self):
+        title_chunk = {
+            "id": "t1", "text": "About the author Sara Gottfried MD...",
+            "document_title": "The Hormone Cure — Sara Gottfried, MD", "document_id": "d_sara",
+            "grade": 8, "score": 1.0, "page_start": 1, "page_end": 2,
+        }
+        other_chunk = {
+            "id": "v1", "text": "Unrelated chunk",
+            "document_title": "Other Book", "document_id": "d_other",
+            "grade": 9, "score": 0.8, "page_start": 5, "page_end": 6,
+        }
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+            patch("app.retrieval.general_lookup.form_search_query",
+                  return_value=("sara gottfried", {"input_tokens": 0, "output_tokens": 0})), \
+            patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+            patch("app.retrieval.general_lookup.search", return_value=[]), \
+            patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+            patch("app.retrieval.general_lookup.search_titles", return_value=[title_chunk]), \
+            patch("app.retrieval.general_lookup.rerank", return_value=(
+                [other_chunk], {"input_tokens": 0, "output_tokens": 0})):
+            mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
+
+            result = general_lookup.lookup("Find all sources from Sara Gottfried", _patient(), min_grade=1)
+
+        doc_ids = {c["document_id"] for c in result.accumulated}
+        self.assertIn("d_sara", doc_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

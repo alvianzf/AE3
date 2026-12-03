@@ -306,8 +306,19 @@ _TITLE_STOPWORDS = frozenset({
     "find", "all", "sources", "source", "from", "by", "about", "the", "a", "an",
     "of", "in", "on", "for", "me", "show", "list", "give", "get", "what", "are",
     "is", "which", "books", "book", "papers", "paper", "articles", "article",
-    "documents", "document", "docs", "doc", "author", "written", "with", "and",
+    "documents", "document", "docs", "doc", "studies", "study", "guidelines",
+    "guideline", "references", "reference", "author", "authors", "written",
+    "write", "wrote", "published", "publish", "works", "work", "with", "and",
+    "or", "do", "have", "has", "any", "we", "you", "there", "here", "library",
+    "everything", "anything", "cover", "covering", "covers", "s",
+    "dr", "mr", "ms", "mrs", "prof", "md", "phd",
 })
+
+
+def _extract_title_tokens(query: str) -> list[str]:
+    import re
+    raw_tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
+    return [t for t in raw_tokens if t not in _TITLE_STOPWORDS]
 
 
 def _score_title_match(q_tokens: list[str], title: str) -> float:
@@ -358,14 +369,23 @@ _SOURCE_LIST_RE = None
 
 def is_source_listing_query(query: str) -> bool:
     """True when the user is asking to find/list sources, books, papers, or
-    documents (e.g. 'Find all sources from Sara Gottfried') rather than asking a
-    clinical question about their content."""
+    documents (e.g. 'Find all sources from Sara Gottfried', 'Do we have
+    anything by Sara G?', 'What did Sara Gottfried write?', 'Books on PCOS')
+    rather than asking a clinical question about their content."""
     import re
     global _SOURCE_LIST_RE
     if _SOURCE_LIST_RE is None:
         _SOURCE_LIST_RE = re.compile(
-            r"\b(find|list|show|give|get|what|which|all)\b.*\b"
-            r"(sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?)\b",
+            r"(?:"
+            r"\b(?:find|list|show|give|get|what|which|all|any|have|do)\b.*\b"
+            r"(?:sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?|works?|authors?)\b"
+            r"|^\s*(?:sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?|works?)\b"
+            r"|'s\s+(?:sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?|works?)\b"
+            r"|\b(?:what|which)\s+(?:did|has|have)\b.*\b(?:write|written|publish|published)\b"
+            r"|\bwho\s+wrote\b"
+            r"|\b(?:everything|anything)\s+(?:by|from|on|about)\b"
+            r"|\bdo\s+(?:we|you)\s+have\b"
+            r")",
             re.IGNORECASE,
         )
     return bool(_SOURCE_LIST_RE.search(query or ""))
@@ -374,14 +394,15 @@ def is_source_listing_query(query: str) -> bool:
 def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
                   accessible_private_ids: set[str] | None = None,
                   folder: str = "", topic: str = "") -> list[dict]:
-    """Fuzzy title/author lookup so queries like 'find all sources from Sara G'
-    match 'The Hormone Cure — Sara Gottfried, MD' even when the author's name
-    is only in `document_title` (or Neo4j `doc.author`) and abbreviated/slightly
-    misspelled."""
-    import re
-    raw_tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
-    q_tokens = [t for t in raw_tokens if t not in _TITLE_STOPWORDS]
-    if not q_tokens or not any(len(t) >= 3 for t in q_tokens):
+    """Fuzzy title/author/topic lookup so queries like 'find all sources from
+    Sara G', 'Dr. Sara Gottfried's books', or 'list all sources in the library'
+    match the right documents even when abbreviated or slightly misspelled."""
+    q_tokens = _extract_title_tokens(query)
+    listing_query = is_source_listing_query(query)
+    if not q_tokens:
+        if not listing_query:
+            return []
+    elif not any(len(t) >= 3 for t in q_tokens):
         return []
     accessible_private_ids = accessible_private_ids or set()
     filters = ["(NOT is_private OR document_id = ANY(%s))"]
@@ -395,24 +416,36 @@ def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
     where = " AND ".join(filters)
 
     author_by_doc: dict[str, str] = {}
-    try:
-        from ..graph import store as _graph_store
-        with _graph_store.session() as s:
-            for rec in s.run("MATCH (doc:Document) RETURN doc.id AS id, coalesce(doc.author, '') AS author, coalesce(doc.origin, '') AS origin"):
-                extra = f"{rec['author']} {rec['origin']}".strip()
-                if extra:
-                    author_by_doc[rec["id"]] = extra
-    except Exception:
-        pass
+    if q_tokens:
+        try:
+            from ..graph import store as _graph_store
+            with _graph_store.session() as s:
+                for rec in s.run(
+                    "MATCH (doc:Document) RETURN doc.id AS id, "
+                    "coalesce(doc.author, '') AS author, "
+                    "coalesce(doc.origin, '') AS origin, "
+                    "coalesce(doc.kind, '') AS kind, "
+                    "coalesce(doc.topics, []) AS topics"
+                ):
+                    topics_str = " ".join(rec["topics"] or [])
+                    extra = f"{rec['author']} {rec['origin']} {rec['kind']} {topics_str}".strip()
+                    if extra:
+                        author_by_doc[rec["id"]] = extra
+        except Exception:
+            pass
 
     with core_connection() as conn:
         doc_rows = conn.execute(
-            f"SELECT DISTINCT document_id, document_title, grade FROM chunk_embeddings WHERE {where}",
+            f"SELECT DISTINCT document_id, document_title, grade, topics FROM chunk_embeddings WHERE {where}",
             params,
         ).fetchall()
         scored = []
         for r in doc_rows:
-            searchable = f"{r['document_title']} {author_by_doc.get(r['document_id'], '')}".strip()
+            if not q_tokens:
+                scored.append((float(r["grade"] or 0), r["document_id"]))
+                continue
+            pg_topics = " ".join(r["topics"] or [])
+            searchable = f"{r['document_title']} {pg_topics} {author_by_doc.get(r['document_id'], '')}".strip()
             s = _score_title_match(q_tokens, searchable)
             if s > 0:
                 scored.append((s, r["document_id"]))

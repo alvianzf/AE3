@@ -19,7 +19,7 @@ from ..config import get_config
 from ..graph import store
 from ..patient.context import PatientContext
 from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
-from .pgvector_store import search_titles
+from .pgvector_store import is_source_listing_query, search_titles
 
 cfg = get_config()
 
@@ -123,12 +123,15 @@ def seed(question: str, patient: PatientContext, min_grade: int,
         [query_embedding] = get_client(Role.EMBEDDER).embed([search_query])
     else:
         query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([search_query, question])
+    listing_query = is_source_listing_query(question)
     with ThreadPoolExecutor(max_workers=4) as pool:
         vf = pool.submit(store.seed_chunks_by_vector, query_embedding, top_k)
         rvf = pool.submit(store.seed_chunks_by_vector, raw_embedding, top_k)
         ftf = pool.submit(store.seed_chunks_by_fulltext, search_query, top_k)
         tf = pool.submit(
             search_titles, question,
+            max_docs=25 if listing_query else 8,
+            chunks_per_doc=1 if listing_query else 2,
             accessible_private_ids=accessible_private_ids,
             folder=folder, topic=topic,
         )

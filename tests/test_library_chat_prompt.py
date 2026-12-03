@@ -53,6 +53,22 @@ class LibraryChatPromptTests(unittest.TestCase):
         self.assertEqual(reasoned.text, "Ferritin is a stored-iron marker [1].")
         self.assertEqual(reasoned.citations, citations)
 
+    def test_source_listing_prompt_includes_unique_sources_header_and_rule(self):
+        self.assertIn("Source-listing queries", reasoner.LIBRARY_CHAT_SYSTEM)
+        self.assertIn("Exception for source-listing queries", reasoner.REASONER_SYSTEM)
+        citations = [
+            {"id": "c1", "text": "Bio of Sara...", "document_id": "d1",
+             "document_title": "The Hormone Cure — Sara Gottfried, MD", "grade": 8},
+            {"id": "c2", "text": "More text...", "document_id": "d1",
+             "document_title": "The Hormone Cure — Sara Gottfried, MD", "grade": 8},
+            {"id": "c3", "text": "Preface...", "document_id": "d2",
+             "document_title": "Women, Food, and Hormones – Sara Gottfried, MD", "grade": 8},
+        ]
+        prompt = reasoner._build_library_prompt("Find all sources from Sara Gottfried", _traversal(citations), None)
+        self.assertIn("Unique source documents retrieved", prompt)
+        self.assertIn("[1] The Hormone Cure — Sara Gottfried, MD (trust 8/10)", prompt)
+        self.assertIn("[3] Women, Food, and Hormones – Sara Gottfried, MD (trust 8/10)", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
