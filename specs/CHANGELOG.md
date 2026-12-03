@@ -1,5 +1,41 @@
 # Specs changelog
 
+## 2026-12-03 — Hybrid Two-Tier OCR, HippoRAG 2 PPR, Fuzzy Search & Source-Listing Routing, and Multi-Thread Ask the Library
+
+- **Hybrid Two-Tier OCR & Visual Extraction** (`app/ingestion/ocr.py`,
+  `app/main.py`):
+  Replaced all-or-nothing blank-PDF OCR detection with per-page
+  `ocr_sparse_or_visual_pages()` (triggers when a PDF page has `< 100` chars
+  of text or `< 400` chars alongside embedded images/diagrams). Added Tier 1
+  free local CPU OCR (`rapidocr_onnxruntime` / `pytesseract` when installed)
+  for sparse text pages and Tier 2 Vision-Language Model extraction (Anthropic
+  Claude Vision or open-weight `Qwen/Qwen2.5-VL-72B-Instruct` via Nebius)
+  for handwritten notes and chart/gauge/dial visuals (e.g. DUTCH reports).
+- **HippoRAG 2 Personalized PageRank** (`app/retrieval/ppr.py`,
+  `app/graph/store.py`, `app/retrieval/traversal.py`):
+  Added pure-Python sparse power-iteration PPR (`personalized_pagerank()`,
+  `rank_ppr_candidates()`) over degree-bounded (`2 <= deg(e) <= 300`)
+  `Chunk <-> Entity <-> Chunk` + `NEXT_CHUNK` subgraphs fetched by
+  `fetch_ppr_subgraph()`, integrated into `two_stage_discover()` and
+  `GraphTraversalRetriever.retrieve_streaming()` with inverse-degree damping.
+- **Fuzzy Search & Source-Listing Query Routing**
+  (`app/retrieval/pgvector_store.py`, `app/retrieval/general_lookup.py`,
+  `app/retrieval/seed_search.py`, `app/graph/store.py`,
+  `app/reasoning/reasoner.py`, `web/src/lib/fuzzy.ts`):
+  Added `search_titles()` + `is_source_listing_query()` with multi-token
+  ranking and `rerank()` pinning so catalog queries (*"Find all sources from
+  Sara Gottfried"*) list every matching source with `[n]` citations rather than
+  an author bio; added `_or_prefix_tsquery()` in Postgres FTS, `_fuzzy_lucene_query()`
+  (`~1` / `*`, excluding reserved Lucene boolean words) in Neo4j FTS, fuzzy
+  fallback in `list_documents()`, and `fuzzyMatch()` across frontend search UIs.
+- **Multi-Thread Ask the Library & Settings Breakdown** (`app/core_store.py`,
+  `app/main.py`, `app/token_tracker.py`, `web/src/lib/components/AskLibraryModal.svelte`,
+  `web/src/routes/(admin)/admin/settings/+page.svelte`):
+  Added `thread_id` conversation threads with two-pane modal UI, persisted
+  per-model token/USD stats in `core_store`, forwarded `models` in
+  `/api/admin/system-usage`, and placed AI Model Provider + Nebius budget in a
+  2-column row with `nowrap` fixes across console buttons/pills/tabs.
+
 ## 2026-12-02 — Default consult to `general_lookup`, switch Reasoner/Checker routing, fix lab table & report checking, and restore sequential auto-redraft UI
 
 - **Consult default & fast Reasoner/Checker routing** (`app/main.py`,

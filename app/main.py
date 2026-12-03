@@ -362,12 +362,11 @@ def _extract_pages(filename: str, raw: bytes) -> list[tuple[int | None, str]]:
 
         pages = [(i + 1, page.extract_text() or "")
                  for i, page in enumerate(PdfReader(io.BytesIO(raw)).pages)]
-        if pages and not any(t.strip() for _, t in pages):
-            # A scanned PDF has no text layer for pypdf to read at all —
-            # this used to be a hard rejection (specs/v4/04-known-issues.md
-            # #h7); OCR via vision closes that gap instead of just naming it.
-            from .ingestion.ocr import ocr_scanned_pdf
-            pages = ocr_scanned_pdf(raw)
+        if pages and any(len(t.strip()) < 400 for _, t in pages):
+            # Hybrid per-page OCR: captures scanned pages, watermarked PDFs
+            # (<100 chars), handwriting, and embedded chart/diagram pages.
+            from .ingestion.ocr import ocr_sparse_or_visual_pages
+            pages = ocr_sparse_or_visual_pages(raw, pages)
         return pages
     if lower.endswith(".docx"):
         from docx import Document as DocxDocument
@@ -410,9 +409,9 @@ def _extract_pages_from_path(filename: str, path: Path) -> list[tuple[int | None
 
         pages = [(i + 1, page.extract_text() or "")
                 for i, page in enumerate(PdfReader(str(path)).pages)]
-        if pages and not any(t.strip() for _, t in pages):
-            from .ingestion.ocr import ocr_scanned_pdf
-            pages = ocr_scanned_pdf(path.read_bytes())
+        if pages and any(len(t.strip()) < 400 for _, t in pages):
+            from .ingestion.ocr import ocr_sparse_or_visual_pages
+            pages = ocr_sparse_or_visual_pages(path.read_bytes(), pages)
         return pages
     if lower.endswith(".docx"):
         from docx import Document as DocxDocument

@@ -853,6 +853,20 @@ real knowledge-base chunk is.
 - **In-memory only** (not persisted): `TraversalResult`, `HopLogEntry`/
   `HopProgress`, `SeedResult` — all dataclasses that live for the
   duration of one consult request and are never written to a table.
+- **HippoRAG 2 Personalized PageRank (`app/retrieval/ppr.py`, added 2026-12-03)**:
+  `two_stage_discover()` and `GraphTraversalRetriever.retrieve_streaming()`
+  rank degree-bounded (`2 <= deg(e) <= 300`) `Chunk <-> Entity <-> Chunk`
+  and `NEXT_CHUNK` neighbors via pure-Python sparse power-iteration PPR
+  (`store.fetch_ppr_subgraph()` -> `ppr.rank_ppr_candidates()`), falling back
+  to `store.fetch_hop_neighbors()` when empty.
+- **Fuzzy Search & Source-Listing Routing (`pgvector_store.py`, `store.py`,
+  `reasoner.py`, added 2026-12-03)**:
+  Both `general_lookup` and `deep_research` (`seed_search.seed()`) run
+  `search_titles()` with `is_source_listing_query()` detection, multi-token
+  scoring, and `rerank()` pinning; Postgres `search_fulltext()` includes
+  `_or_prefix_tsquery()` fallback; Neo4j `seed_chunks_by_fulltext()` and
+  `seed_entities_by_fulltext()` use `_fuzzy_lucene_query()` (`~1` / `*` with
+  reserved `AND`/`OR`/`NOT`/`TO` excluded).
 
 ## Open items / things to double-check in the final assembly pass
 

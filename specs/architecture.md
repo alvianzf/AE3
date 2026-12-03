@@ -275,6 +275,14 @@ its owning domain file, not duplicated here.
   document title), written at ingest time, never derived from Neo4j at
   query time. See [ingestion.md](ingestion.md) and
   [retrieval-and-consult.md](retrieval-and-consult.md).
+- **Hybrid Two-Tier OCR (`app/ingestion/ocr.py`)** — per-page sparse/visual
+  extraction combining free local CPU OCR (`rapidocr_onnxruntime` /
+  `pytesseract`) with Vision-Language Model transcription (Anthropic Vision or
+  Nebius `Qwen/Qwen2.5-VL-72B-Instruct`) for handwriting and charts/dials.
+- **Personalized PageRank (`app/retrieval/ppr.py`)** — pure-Python sparse
+  power-iteration PPR over degree-bounded Neo4j subgraphs (`2 <= deg(e) <= 300`)
+  for multi-hop `deep_research` ranking without proprietary graph-engine
+  dependencies.
 
 ## Known-uncertain areas worth double-checking in the final assembly
 
