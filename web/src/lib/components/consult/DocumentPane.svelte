@@ -517,15 +517,15 @@
 <style>
 	.doc-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); flex: none; }
 	.doc-tabs { display: flex; gap: 2px; }
-	.doc-tabs button { border: none; background: none; padding: .4rem .6rem; border-radius: var(--r); font-size: var(--text-xs); font-weight: 650; color: var(--muted); cursor: pointer; }
+	.doc-tabs button { border: none; background: none; padding: .4rem .6rem; border-radius: var(--r); font-size: var(--text-xs); font-weight: 650; color: var(--muted); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 	.doc-tabs button.on { background: var(--panel-2); color: var(--ink); }
-	.doc-status { display: flex; align-items: center; gap: .5rem; }
-	.save-hint { font-size: var(--text-xs); color: var(--muted); display: inline-flex; align-items: center; gap: .3rem; }
+	.doc-status { display: flex; align-items: center; gap: .5rem; flex-wrap: nowrap; }
+	.save-hint { font-size: var(--text-xs); color: var(--muted); display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; }
 	.save-hint.error { color: var(--danger); }
-	.pill { display: inline-flex; padding: 2px 8px; border-radius: 99px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+	.pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 99px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; flex-shrink: 0; }
 	.pill.draft { background: var(--warn-soft); color: var(--warn); }
 	.pill.final { background: var(--accent-soft); color: var(--accent-ink); }
-	.btn-sm { border: 1px solid var(--line-2); background: var(--panel); border-radius: var(--r); padding: .3rem .6rem; font-size: var(--text-xs); font-weight: 650; cursor: pointer; }
+	.btn-sm { border: 1px solid var(--line-2); background: var(--panel); border-radius: var(--r); padding: .3rem .6rem; font-size: var(--text-xs); font-weight: 650; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 	.btn-sm:hover { background: var(--panel-2); }
 	.btn-sm.needs-sync { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
 	.draft-progress { height: 3px; width: 100%; background: var(--panel-2); overflow: hidden; flex: none; }
@@ -536,7 +536,7 @@
 	.doc-toolbar { display: flex; align-items: center; gap: 2px; padding: .4rem var(--space-4); border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
 	.tbtn { border: none; background: none; width: 1.75rem; height: 1.75rem; display: grid; place-items: center; border-radius: 6px; color: var(--ink-2); cursor: pointer; }
 	.tbtn:hover { background: var(--panel-2); color: var(--ink); }
-	.tbtn.wide { width: auto; padding: 0 .55rem; gap: .35rem; display: inline-flex; align-items: center; font-size: var(--text-xs); font-weight: 650; }
+	.tbtn.wide { width: auto; padding: 0 .55rem; gap: .35rem; display: inline-flex; align-items: center; font-size: var(--text-xs); font-weight: 650; white-space: nowrap; flex-shrink: 0; }
 	.tsep { width: 1px; height: 1.1rem; background: var(--line-2); margin: 0 .4rem; }
 	.ask-ai { margin-left: auto; background: var(--accent-soft); color: var(--accent-ink); }
 	.underline-btn { text-decoration: underline; }

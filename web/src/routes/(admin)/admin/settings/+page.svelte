@@ -686,9 +686,14 @@
 
 	.block-head {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 0.6rem;
 		margin-bottom: var(--space-3);
+	}
+
+	.block-head > div {
+		flex: 1;
+		min-width: 0;
 	}
 
 	.block-head-wrap .block-head {
@@ -735,6 +740,8 @@
 		border-radius: var(--r-md);
 		background: var(--panel);
 		border: 1px solid var(--line);
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 
 	.token-num {
@@ -773,6 +780,8 @@
 		font-size: var(--text-xs);
 		font-weight: 500;
 		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
 		transition: all 0.15s ease;
 	}
 
@@ -1104,6 +1113,8 @@
 		color: var(--ink-2);
 		cursor: pointer;
 		font-weight: 500;
+		white-space: nowrap;
+		flex-shrink: 0;
 		transition: all 0.15s ease;
 	}
 
@@ -1195,6 +1206,8 @@
 		font-size: var(--text-sm);
 		font-weight: 600;
 		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 
 	.budget-save-btn:disabled {

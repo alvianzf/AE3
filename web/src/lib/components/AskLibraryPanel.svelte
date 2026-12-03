@@ -95,10 +95,6 @@
 	}
 	.al-preview:hover { border-color: var(--accent); }
 	.al-q { font-weight: 650; font-size: var(--text-sm); color: var(--ink); }
-	.al-a {
-		font-size: var(--text-xs); color: var(--muted); position: relative; max-height: 3.2em; overflow: hidden;
-		mask-image: linear-gradient(to bottom, #000 60%, transparent);
-	}
 	.al-meta { font-size: var(--text-xs); color: var(--muted); }
 
 	.al-composer { display: flex; flex-direction: column; gap: .5rem; }
@@ -107,17 +103,17 @@
 		background: var(--panel); color: var(--ink); padding: .55rem .7rem; font: inherit; font-size: var(--text-sm);
 	}
 	.al-composer-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
-	.al-mode-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; }
+	.al-mode-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; flex-shrink: 0; }
 	.al-mode-toggle button {
 		border: none; background: none; color: var(--ink-2); font-size: var(--text-xs); padding: .3rem .65rem;
-		border-radius: 999px; cursor: pointer;
+		border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0;
 	}
 	.al-mode-toggle button.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
 	.al-mode-toggle button:disabled { opacity: .6; cursor: not-allowed; }
 	.al-send {
 		display: inline-flex; align-items: center; gap: .35rem; border: none; background: var(--accent);
 		color: #fff; font-weight: 650; font-size: var(--text-sm); padding: .45rem .9rem; border-radius: 999px;
-		cursor: pointer;
+		cursor: pointer; white-space: nowrap; flex-shrink: 0;
 	}
 	.al-send:disabled { opacity: .5; cursor: not-allowed; }
 </style>

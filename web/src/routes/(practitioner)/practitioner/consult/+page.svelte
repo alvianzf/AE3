@@ -1256,6 +1256,8 @@
 		font-size: var(--text-xs);
 		font-weight: 600;
 		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
 		transition: background var(--dur), color var(--dur);
 	}
 	.briefing-toggle:hover {
@@ -1432,13 +1434,14 @@
 	}
 
 	.mode-toggle {
-		display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--r); padding: .15rem;
-		background: var(--panel); gap: .15rem;
+		display: inline-flex; flex-wrap: nowrap; border: 1px solid var(--line-2); border-radius: var(--r); padding: .15rem;
+		background: var(--panel); gap: .15rem; max-width: 100%; overflow-x: auto; scrollbar-width: none;
 	}
 	.mode-toggle button {
 		display: inline-flex; align-items: center; gap: .35rem;
 		border: none; background: none; padding: .35rem .8rem; border-radius: var(--r); cursor: pointer;
 		font: inherit; font-size: var(--text-sm); font-weight: 600; color: var(--muted);
+		white-space: nowrap; flex-shrink: 0;
 	}
 	.mode-toggle button.on { background: var(--accent); color: #fff; }
 	.mode-toggle button:disabled { opacity: .6; cursor: not-allowed; }

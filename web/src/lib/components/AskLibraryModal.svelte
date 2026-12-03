@@ -289,7 +289,7 @@
 	.al-turn-footer { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 	.al-badge {
 		font-size: 11px; font-weight: 650; color: var(--accent-ink); background: var(--accent-soft);
-		padding: 2px 8px; border-radius: 999px;
+		padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0;
 	}
 	.al-turn-meta { font-size: var(--text-xs); color: var(--muted); }
 	.empty-text { text-align: center; padding: var(--space-5) 0; }

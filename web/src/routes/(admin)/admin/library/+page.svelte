@@ -5175,6 +5175,8 @@
 		border: 1px solid var(--line);
 		color: var(--ink);
 		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
 		transition: all .15s ease;
 	}
 	.staged-pill-btn:hover {
