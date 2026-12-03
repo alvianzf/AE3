@@ -19,6 +19,7 @@ from ..config import get_config
 from ..graph import store
 from ..patient.context import PatientContext
 from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
+from .pgvector_store import search_titles
 
 cfg = get_config()
 
@@ -122,16 +123,25 @@ def seed(question: str, patient: PatientContext, min_grade: int,
         [query_embedding] = get_client(Role.EMBEDDER).embed([search_query])
     else:
         query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([search_query, question])
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         vf = pool.submit(store.seed_chunks_by_vector, query_embedding, top_k)
         rvf = pool.submit(store.seed_chunks_by_vector, raw_embedding, top_k)
         ftf = pool.submit(store.seed_chunks_by_fulltext, search_query, top_k)
+        tf = pool.submit(
+            search_titles, question,
+            accessible_private_ids=accessible_private_ids,
+            folder=folder, topic=topic,
+        )
         vector_hits = vf.result()
         raw_vector_hits = rvf.result()
         fulltext_hits = ftf.result()
+        try:
+            title_hits = tf.result()
+        except Exception:
+            title_hits = []
 
     records: dict[str, dict] = {}
-    for hit in (*vector_hits, *raw_vector_hits, *fulltext_hits):
+    for hit in (*title_hits, *vector_hits, *raw_vector_hits, *fulltext_hits):
         records.setdefault(hit["id"], hit)
     chunk_ids = [
         cid for cid, r in records.items()

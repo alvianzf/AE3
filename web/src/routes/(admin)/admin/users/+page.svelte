@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { post, put } from '$lib/api';
 	import { toast } from '$lib/stores/toast';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import Tabs from '$lib/components/Tabs.svelte';
 	import DataTable from '$lib/components/DataTable.svelte';
 	import Chip from '$lib/components/Chip.svelte';
@@ -28,10 +29,9 @@
 	// list approach the Library page's search box uses.
 	let practitionerQuery = $state(page.url.searchParams.get('tab') === 'practitioners' ? (page.url.searchParams.get('q') ?? '') : '');
 	const filteredPractitioners = $derived.by(() => {
-		const needle = practitionerQuery.trim().toLowerCase();
-		if (!needle) return data.practitioners;
+		if (!practitionerQuery.trim()) return data.practitioners;
 		return data.practitioners.filter((p: any) =>
-			[p.name, p.email].some((v) => (v ?? '').toLowerCase().includes(needle))
+			fuzzyMatch(practitionerQuery, p.name, p.email)
 		);
 	});
 

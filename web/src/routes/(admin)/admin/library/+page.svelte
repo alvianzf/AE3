@@ -6,6 +6,7 @@
 	import { get, post, patch, put, del, ApiError } from '$lib/api';
 	import { chunkedUpload } from '$lib/chunkedUpload';
 	import { toast } from '$lib/stores/toast';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import TextField from '$lib/components/TextField.svelte';
 	import Tabs from '$lib/components/Tabs.svelte';
 	import Button from '$lib/components/Button.svelte';
@@ -1095,8 +1096,17 @@
 			// ranked content match, deduped by id — content matches keep
 			// their own relevance order rather than being re-sorted.
 			const clientMatches = (data.sources ?? []).filter((s: any) => {
-				const haystack = [s.title, s.summary, s.origin, s.author, s.filename, s.folder_path, s.kind, ...(s.topics ?? [])];
-				return haystack.some((v) => (v ?? '').toLowerCase().includes(needle));
+				return fuzzyMatch(
+					q,
+					s.title,
+					s.summary,
+					s.origin,
+					s.author,
+					s.filename,
+					s.folder_path,
+					s.kind,
+					...(s.topics ?? [])
+				);
 			});
 			const seen = new Set(clientMatches.map((s: any) => s.id));
 			const contentOnly = (contentMatches ?? []).filter((s: any) => !seen.has(s.id));

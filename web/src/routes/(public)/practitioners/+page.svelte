@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
 	import { get } from '$lib/api';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import BrandMark from '$lib/components/BrandMark.svelte';
 	import Chip from '$lib/components/Chip.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -29,10 +30,8 @@
 	const filtered = $derived(
 		practitioners.filter((p: any) => {
 			const matchesQ =
-				!q ||
-				p.name.toLowerCase().includes(q.toLowerCase()) ||
-				(p.bio ?? '').toLowerCase().includes(q.toLowerCase()) ||
-				(p.specialties ?? []).some((s: string) => s.toLowerCase().includes(q.toLowerCase()));
+				!q.trim() ||
+				fuzzyMatch(q, p.name, p.bio, ...(p.specialties ?? []));
 			const matchesSpecialty = !specialty || (p.specialties ?? []).includes(specialty);
 			const matchesAccepting = !onlyAccepting || p.accepting_new_clients;
 			return matchesQ && matchesSpecialty && matchesAccepting;

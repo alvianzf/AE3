@@ -376,7 +376,8 @@ class LookupDecompositionTests(unittest.TestCase):
         self.assertEqual(len(result.accumulated), 1)
 
     def test_score_title_match_handles_initial_and_typos(self):
-        from app.retrieval.pgvector_store import _score_title_match
+        from app.retrieval.pgvector_store import _score_title_match, _or_prefix_tsquery
+        from app.graph.store import _fuzzy_lucene_query
         self.assertGreater(
             _score_title_match(["sara", "g"], "The Hormone Cure — Sara Gottfried, MD"),
             0.0,
@@ -385,10 +386,21 @@ class LookupDecompositionTests(unittest.TestCase):
             _score_title_match(["sara", "gotfrid"], "Women, Food, and Hormones – Sara Gottfried, MD"),
             0.0,
         )
+        self.assertGreater(
+            _score_title_match(["sra", "gottfried"], "The Hormone Cure — Sara Gottfried, MD"),
+            0.0,
+        )
+        self.assertGreater(
+            _score_title_match(["sara", "unknown"], "The Hormone Cure — Sara Gottfried, MD"),
+            0.0,
+        )
         self.assertEqual(
             _score_title_match(["sara", "g"], "Period Repair Manual - Lara Briden"),
             0.0,
         )
+        self.assertEqual(_or_prefix_tsquery("progesterone cortisol"), "progesterone:* | cortisol:*")
+        self.assertIn("progesterone~1", _fuzzy_lucene_query("progesterone TSH"))
+        self.assertIn("TSH*", _fuzzy_lucene_query("progesterone TSH"))
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { renderAnswerHtml, resolveCitationsForDocument } from '$lib/markdown';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import DocumentPane from '$lib/components/consult/DocumentPane.svelte';
 
 	let { data } = $props();
@@ -51,7 +52,7 @@
 	let clientSearch = $state('');
 	const filteredClients = $derived(
 		(data.clients ?? []).filter((c: any) =>
-			c.name.toLowerCase().includes(clientSearch.trim().toLowerCase())
+			fuzzyMatch(clientSearch, c.name, c.email)
 		)
 	);
 	const selectedClient = $derived((data.clients ?? []).find((c: any) => c.id === clientId));
@@ -102,7 +103,7 @@
 	let historySearch = $state('');
 	const filteredSessions = $derived(
 		sessions.filter((s: any) =>
-			(s.title ?? s.last_question ?? '').toLowerCase().includes(historySearch.trim().toLowerCase())
+			fuzzyMatch(historySearch, s.title, s.last_question)
 		)
 	);
 	let loadingSessions = $state(false);

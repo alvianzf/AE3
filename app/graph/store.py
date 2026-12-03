@@ -594,6 +594,36 @@ SORTS = {
 }
 
 
+def _fuzzy_score_doc(q_tokens: list[str], doc: dict) -> float:
+    from difflib import SequenceMatcher
+    haystack = " ".join(
+        str(doc.get(k) or "")
+        for k in ("title", "summary", "origin", "author", "filename")
+    )
+    words = re.findall(r"[a-z0-9]+", haystack.lower())
+    if not words or not q_tokens:
+        return 0.0
+    score = 0.0
+    hits = 0
+    for qt in q_tokens:
+        if qt in words:
+            score += 1.0
+            hits += 1
+        elif any(w.startswith(qt) for w in words):
+            score += 0.85
+            hits += 1
+        elif len(qt) >= 3:
+            best = max((SequenceMatcher(None, qt, w).ratio() for w in words if len(w) >= 3), default=0.0)
+            if best >= 0.72:
+                score += best * 0.8
+                hits += 1
+    if hits == 0:
+        return 0.0
+    if hits == len(q_tokens) or hits >= max(1, (len(q_tokens) + 1) // 2):
+        return score
+    return 0.0
+
+
 def list_documents(search: str = "", topic: str = "", kind: str = "",
                    min_grade: int = 1, max_grade: int = 10,
                    sort: str = "newest", page: int = 1,
@@ -635,6 +665,37 @@ def list_documents(search: str = "", topic: str = "", kind: str = "",
             **params,
         )
         documents = [dict(r) for r in recs]
+
+        if total == 0 and search.strip():
+            q_tokens = re.findall(r"[a-z0-9]+", search.strip().lower())
+            if q_tokens:
+                base_filters = ["doc.grade >= $min_grade", "doc.grade <= $max_grade"]
+                base_params: dict = {"min_grade": min_grade, "max_grade": max_grade}
+                if kind.strip():
+                    base_filters.append("doc.kind = $kind")
+                    base_params["kind"] = kind.strip()
+                if topic.strip():
+                    base_filters.append("$topic IN doc.topics")
+                    base_params["topic"] = topic.strip()
+                base_where = " AND ".join(base_filters)
+                all_recs = s.run(
+                    f"""
+                    MATCH (doc:Document) WHERE {base_where}
+                    OPTIONAL MATCH (doc)-[:HAS_CHUNK]->(c:Chunk)
+                    RETURN {_CARD}, count(DISTINCT c) AS chunks
+                    """,
+                    **base_params,
+                )
+                scored_docs = []
+                for r in all_recs:
+                    d = dict(r)
+                    sc = _fuzzy_score_doc(q_tokens, d)
+                    if sc > 0:
+                        scored_docs.append((sc, d))
+                scored_docs.sort(key=lambda x: x[0], reverse=True)
+                total = len(scored_docs)
+                start = (page - 1) * per_page
+                documents = [d for _, d in scored_docs[start:start + per_page]]
 
     pages = max(1, (total + per_page - 1) // per_page)
     # "sources", not "documents" — specs/v4.1's admin Library page (layout
@@ -1164,6 +1225,26 @@ def _escape_lucene(text: str) -> str:
     return _LUCENE_SPECIAL.sub(r"\\\1", text)
 
 
+def _fuzzy_lucene_query(text: str) -> str:
+    """Build a fuzzy Lucene query so typos and partial/missed names still
+    match in Neo4j full-text indexes (`chunk_text_fulltext`,
+    `entity_name_fulltext`). Exact terms keep full weight alongside `~1`
+    fuzzy / prefix clauses."""
+    tokens = re.findall(r"[A-Za-z0-9]+", text or "")
+    if not tokens:
+        return _escape_lucene(text)
+    parts: list[str] = []
+    for tok in tokens[:12]:
+        esc = _escape_lucene(tok)
+        if len(tok) >= 4:
+            parts.append(f"({esc} OR {esc}~1)")
+        elif len(tok) == 3:
+            parts.append(f"({esc} OR {esc}*)")
+        else:
+            parts.append(esc)
+    return " ".join(parts)
+
+
 def seed_chunks_by_vector(embedding: list[float], top_k: int) -> list[dict]:
     """Nearest chunks by cosine similarity. Deliberately NOT grade-filtered
     here — a practitioner's own per-source weight override (never the
@@ -1206,7 +1287,7 @@ def seed_chunks_by_fulltext(query: str, top_k: int) -> list[dict]:
                    coalesce(doc.topics, []) AS topics, score
             ORDER BY score DESC LIMIT $top_k
             """,
-            search_query=_escape_lucene(query), top_k=top_k,
+            search_query=_fuzzy_lucene_query(query), top_k=top_k,
         )
         return [dict(r) for r in recs]
 
@@ -1220,7 +1301,7 @@ def seed_entities_by_fulltext(query: str, top_k: int) -> list[dict]:
             RETURN e.id AS id, e.name AS name, e.type AS type, score
             ORDER BY score DESC LIMIT $top_k
             """,
-            search_query=_escape_lucene(query), top_k=top_k,
+            search_query=_fuzzy_lucene_query(query), top_k=top_k,
         )
         return [dict(r) for r in recs]
 

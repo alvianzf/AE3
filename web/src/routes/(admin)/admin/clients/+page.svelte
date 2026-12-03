@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { post } from '$lib/api';
 	import { toast } from '$lib/stores/toast';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import DataTable from '$lib/components/DataTable.svelte';
 	import Chip from '$lib/components/Chip.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
@@ -17,10 +18,9 @@
 	// so it doesn't belong alongside Practitioners/Admins under "Users".
 	let clientQuery = $state(page.url.searchParams.get('q') ?? '');
 	const filteredClients = $derived.by(() => {
-		const needle = clientQuery.trim().toLowerCase();
-		if (!needle) return data.clients;
+		if (!clientQuery.trim()) return data.clients;
 		return data.clients.filter((c: any) =>
-			[c.name, c.email, c.practitioner_name].some((v) => (v ?? '').toLowerCase().includes(needle))
+			fuzzyMatch(clientQuery, c.name, c.email, c.practitioner_name)
 		);
 	});
 

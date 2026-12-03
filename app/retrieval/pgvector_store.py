@@ -230,29 +230,36 @@ def search(query_embedding: list[float], top_k: int, min_grade: int,
         return [dict(r) for r in rows]
 
 
+def _or_prefix_tsquery(query: str) -> str:
+    """Build a permissive Postgres tsquery string ('tok1:* | tok2:*') from
+    alphanumeric tokens so partial words or missed terms still surface rows."""
+    import re
+    tokens = [t for t in re.findall(r"[a-z0-9]+", (query or "").lower()) if len(t) >= 3]
+    if not tokens:
+        return ""
+    return " | ".join(f"{t}:*" for t in tokens[:10])
+
+
 def search_fulltext(query: str, top_k: int, min_grade: int,
                     accessible_private_ids: set[str] | None = None,
                     folder: str = "", topic: str = "") -> list[dict]:
     """Keyword search alongside search()'s vector similarity — same
-    row shape and the same access/scope filters, but ranked on Postgres
-    full-text (`ts_rank` against `text_fts`, English stemming) instead of
-    cosine distance. `score` here is a ts_rank value, not comparable
-    across calls to search() — each is only meaningful as its own
-    ranking, same as seed_search.seed() treats its vector and fulltext
-    hits as separate ranked lists merged by id, not by a shared score.
-
-    Found live, 2026-11-30: general_lookup had no keyword search at all
-    (see ensure_schema()'s text_fts column) — this closes that gap."""
+    row shape and the same access/scope filters, ranked on Postgres
+    full-text (`ts_rank` against `text_fts`, English stemming). Starts
+    with strict `plainto_tsquery` (all terms) and falls back to an OR
+    prefix `to_tsquery` when strict matching returns fewer than `top_k // 2`
+    rows (e.g. typos, missed terms, or partial names)."""
     accessible_private_ids = accessible_private_ids or set()
-    filters = ["(NOT is_private OR document_id = ANY(%s))", "text_fts @@ plainto_tsquery('english', %s)"]
-    params: list = [list(accessible_private_ids), query]
+    base_filters = ["(NOT is_private OR document_id = ANY(%s))"]
+    base_params: list = [list(accessible_private_ids)]
     if folder:
-        filters.append("(folder_path = %s OR starts_with(folder_path, %s))")
-        params += [folder, f"{folder}/"]
+        base_filters.append("(folder_path = %s OR starts_with(folder_path, %s))")
+        base_params += [folder, f"{folder}/"]
     if topic:
-        filters.append("%s = ANY(topics)")
-        params.append(topic)
-    where = " AND ".join(filters)
+        base_filters.append("%s = ANY(topics)")
+        base_params.append(topic)
+
+    strict_where = " AND ".join([*base_filters, "text_fts @@ plainto_tsquery('english', %s)"])
     with core_connection() as conn:
         rows = conn.execute(
             f"""
@@ -260,13 +267,39 @@ def search_fulltext(query: str, top_k: int, min_grade: int,
                    page_start, page_end,
                    ts_rank(text_fts, plainto_tsquery('english', %s)) AS score
             FROM chunk_embeddings
-            WHERE {where}
+            WHERE {strict_where}
             ORDER BY score DESC
             LIMIT %s
             """,
-            [query, *params, top_k],
+            [query, *base_params, query, top_k],
         ).fetchall()
-        return [dict(r) for r in rows]
+        results = [dict(r) for r in rows]
+
+        if len(results) < max(3, top_k // 2):
+            or_q = _or_prefix_tsquery(query)
+            if or_q:
+                seen_ids = {r["id"] for r in results}
+                fuzzy_where = " AND ".join([*base_filters, "text_fts @@ to_tsquery('english', %s)"])
+                extra_rows = conn.execute(
+                    f"""
+                    SELECT chunk_id AS id, document_id, document_title, grade, text,
+                           page_start, page_end,
+                           ts_rank(text_fts, to_tsquery('english', %s)) AS score
+                    FROM chunk_embeddings
+                    WHERE {fuzzy_where}
+                    ORDER BY score DESC
+                    LIMIT %s
+                    """,
+                    [or_q, *base_params, or_q, top_k],
+                ).fetchall()
+                for r in extra_rows:
+                    d = dict(r)
+                    if d["id"] not in seen_ids:
+                        seen_ids.add(d["id"])
+                        results.append(d)
+                        if len(results) >= top_k:
+                            break
+        return results
 
 
 _TITLE_STOPWORDS = frozenset({
@@ -285,6 +318,7 @@ def _score_title_match(q_tokens: list[str], title: str) -> float:
         return 0.0
     score = 0.0
     strong_hits = 0
+    exact_or_prefix_hits = 0
     hits = 0
     for qt in q_tokens:
         if qt in t_words:
@@ -292,20 +326,29 @@ def _score_title_match(q_tokens: list[str], title: str) -> float:
             hits += 1
             if len(qt) >= 3:
                 strong_hits += 1
+                exact_or_prefix_hits += 1
         elif any(tw.startswith(qt) for tw in t_words):
             score += 0.85
             hits += 1
             if len(qt) >= 3:
                 strong_hits += 1
-        elif len(qt) >= 4:
+                exact_or_prefix_hits += 1
+        elif any(qt.startswith(tw) and len(tw) >= 3 for tw in t_words):
+            score += 0.75
+            hits += 1
+            if len(qt) >= 3:
+                strong_hits += 1
+                exact_or_prefix_hits += 1
+        elif len(qt) >= 3:
+            min_ratio = 0.80 if len(qt) <= 4 else 0.74
             best = max((SequenceMatcher(None, qt, tw).ratio() for tw in t_words if len(tw) >= 3), default=0.0)
-            if best >= 0.78:
+            if best >= min_ratio:
                 score += best * 0.8
                 hits += 1
                 strong_hits += 1
     if strong_hits == 0:
         return 0.0
-    if hits == len(q_tokens) or hits >= 2:
+    if hits == len(q_tokens) or hits >= 2 or (len(q_tokens) == 2 and exact_or_prefix_hits >= 1):
         return score
     return score if len(q_tokens) == 1 else 0.0
 

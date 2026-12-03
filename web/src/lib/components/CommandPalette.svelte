@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import Icon from './Icon.svelte';
 
 	// specs/v7/06 — Cmd/Ctrl+K command palette. v1 scope is navigation
@@ -33,11 +34,8 @@
 	let inputEl: HTMLInputElement;
 
 	const filtered = $derived.by(() => {
-		const needle = query.trim().toLowerCase();
-		if (!needle) return items;
-		return items.filter(
-			(i) => i.label.toLowerCase().includes(needle) || (i.group ?? '').toLowerCase().includes(needle)
-		);
+		if (!query.trim()) return items;
+		return items.filter((i) => fuzzyMatch(query, i.label, i.group));
 	});
 
 	$effect(() => {

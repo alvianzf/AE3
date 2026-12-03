@@ -5,6 +5,7 @@
 	import { get, put, post, del, ApiError } from '$lib/api';
 	import { chunkedUpload } from '$lib/chunkedUpload';
 	import { toast } from '$lib/stores/toast';
+	import { fuzzyMatch } from '$lib/fuzzy';
 	import DataTable from '$lib/components/DataTable.svelte';
 	import Chip from '$lib/components/Chip.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
@@ -326,11 +327,10 @@
 		return [...set].sort();
 	});
 	const filtered = $derived.by(() => {
-		const needle = q.trim().toLowerCase();
 		return (data.sources ?? []).filter((s: any) => {
 			if (activeFolder && (s.folder_path || '') !== activeFolder) return false;
-			if (!needle) return true;
-			return (s.title ?? '').toLowerCase().includes(needle);
+			if (!q.trim()) return true;
+			return fuzzyMatch(q, s.title, s.author, s.origin, ...(s.topics ?? []));
 		});
 	});
 
