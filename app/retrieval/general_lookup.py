@@ -15,7 +15,7 @@ from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
 from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
-from .pgvector_store import search, search_fulltext
+from .pgvector_store import search, search_fulltext, search_titles
 from .seed_search import form_search_query
 from .traversal import TraversalResult
 
@@ -252,6 +252,22 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
         results = [f.result() for f in futures]
     seen_ids: set[str] = set()
     accumulated = []
+    try:
+        title_rows = search_titles(
+            question, accessible_private_ids=accessible_private_ids,
+            folder=folder, topic=topic,
+        )
+        for r in title_rows:
+            if r["id"] in seen_ids:
+                continue
+            seen_ids.add(r["id"])
+            accumulated.append({
+                "id": r["id"], "text": r["text"], "document_title": r["document_title"],
+                "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
+                "page_start": r["page_start"], "page_end": r["page_end"],
+            })
+    except Exception:
+        pass
     query_usage = dict(decompose_usage)
     for candidates, usage in results:
         query_usage["input_tokens"] += usage["input_tokens"]

@@ -50,7 +50,8 @@ export async function* streamLibraryChat(
 	retrievalMode: LibraryRetrievalMode = 'general_lookup',
 	signal?: AbortSignal,
 	folder = '',
-	topic = ''
+	topic = '',
+	continueHistory = false
 ): AsyncGenerator<LibraryChatEvent> {
 	const res = await fetch(`${PUBLIC_API_BASE}/api/me/library-chat`, {
 		method: 'POST',
@@ -60,7 +61,8 @@ export async function* streamLibraryChat(
 			question,
 			retrieval_mode: retrievalMode,
 			folder: folder || undefined,
-			topic: topic || undefined
+			topic: topic || undefined,
+			continue_history: continueHistory
 		}),
 		signal
 	});

@@ -3908,6 +3908,7 @@ class LibraryChatIn(BaseModel):
     retrieval_mode: str = "general_lookup"
     folder: str = ""
     topic: str = ""
+    continue_history: bool = False
 
 
 def _neutral_patient_context() -> PatientContext:
@@ -3939,7 +3940,7 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
     # library_chat_turns instead of a session's own turns, and bounded to
     # the last few so an old research thread doesn't balloon every prompt.
     raw_question = body.question.strip()
-    prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6)
+    prior_turns = core_store.list_library_chat_turns(practitioner_id, limit=6) if body.continue_history else []
     history_parts = [
         f"Earlier Q: {t['question']} -> A: {(t['answer'] or '')[:220]}"
         for t in prior_turns[:-2]

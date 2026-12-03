@@ -22,6 +22,8 @@ export const EXAMPLES = [
 ];
 
 let turns = $state<any[]>([]);
+let historyTurns = $state<any[]>([]);
+let continueHistory = $state(false);
 let loadedHistory = $state(false);
 let question = $state('');
 let asking = $state(false);
@@ -38,7 +40,7 @@ let abortController: AbortController | null = null;
 async function loadHistory() {
 	if (loadedHistory) return;
 	try {
-		turns = await get(fetch, '/me/library-chat');
+		historyTurns = await get(fetch, '/me/library-chat');
 	} catch {
 		/* dashboard/modal still work with empty history if this fails */
 	} finally {
@@ -49,6 +51,20 @@ async function loadHistory() {
 function open() {
 	expanded = true;
 	loadHistory();
+}
+
+function openHistory() {
+	turns = [...historyTurns];
+	continueHistory = true;
+	expanded = true;
+	loadHistory();
+}
+
+function startFresh() {
+	turns = [];
+	continueHistory = false;
+	streamingAnswer = '';
+	streamingThinking = '';
 }
 
 function close() {
@@ -65,6 +81,8 @@ function close() {
 // Called from Rail.svelte's logout handler, before navigating away.
 function reset() {
 	turns = [];
+	historyTurns = [];
+	continueHistory = false;
 	loadedHistory = false;
 	question = '';
 	asking = false;
@@ -93,7 +111,8 @@ async function ask(e?: Event) {
 	abortController = new AbortController();
 	let gotResult = false;
 	try {
-		for await (const ev of streamLibraryChat(askedQuestion, retrievalMode, abortController.signal)) {
+		const shouldContinue = continueHistory || turns.length > 0;
+		for await (const ev of streamLibraryChat(askedQuestion, retrievalMode, abortController.signal, '', '', shouldContinue)) {
 			if (ev.event === 'agent_start') {
 				steps = [...steps, { agent: ev.agent, status: 'running' }];
 			} else if (ev.event === 'agent_progress') {
@@ -111,6 +130,8 @@ async function ask(e?: Event) {
 			} else if (ev.event === 'result') {
 				gotResult = true;
 				turns = [...turns, ev];
+				historyTurns = [...historyTurns, ev];
+				continueHistory = true;
 				streamingAnswer = '';
 				streamingThinking = '';
 			} else if (ev.event === 'error') {
@@ -134,6 +155,7 @@ async function ask(e?: Event) {
 
 export const askLibrary = {
 	get turns() { return turns; },
+	get historyTurns() { return historyTurns; },
 	get loadedHistory() { return loadedHistory; },
 	get question() { return question; },
 	set question(v: string) { question = v; },
@@ -146,6 +168,8 @@ export const askLibrary = {
 	get streamingThinking() { return streamingThinking; },
 	loadHistory,
 	open,
+	openHistory,
+	startFresh,
 	close,
 	useExample,
 	ask,

@@ -53,6 +53,15 @@
 					<h2>Ask the Library</h2>
 					<p>General questions — no client data</p>
 				</div>
+				{#if askLibrary.turns.length}
+					<button type="button" class="al-hist-btn" onclick={() => askLibrary.startFresh()} disabled={askLibrary.asking}>
+						New search
+					</button>
+				{:else if askLibrary.historyTurns.length}
+					<button type="button" class="al-hist-btn" onclick={() => askLibrary.openHistory()} disabled={askLibrary.asking}>
+						Continue last
+					</button>
+				{/if}
 				<button type="button" class="al-close" onclick={() => askLibrary.close()} aria-label="Close">
 					<Icon name="x" size={16} />
 				</button>
@@ -151,6 +160,12 @@
 		border-radius: 8px; flex: 0 0 auto;
 	}
 	.al-close:hover { background: var(--panel-2); color: var(--ink); }
+	.al-hist-btn {
+		border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-2);
+		border-radius: 8px; padding: .3rem .65rem; font-size: var(--text-xs); font-weight: 600;
+		cursor: pointer; flex: 0 0 auto;
+	}
+	.al-hist-btn:hover { border-color: var(--accent); color: var(--ink); }
 
 	.al-thread { flex: 1 1 auto; overflow-y: auto; padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-5); }
 	.al-turn { display: flex; flex-direction: column; gap: .4rem; }

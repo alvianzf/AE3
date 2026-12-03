@@ -269,6 +269,99 @@ def search_fulltext(query: str, top_k: int, min_grade: int,
         return [dict(r) for r in rows]
 
 
+_TITLE_STOPWORDS = frozenset({
+    "find", "all", "sources", "source", "from", "by", "about", "the", "a", "an",
+    "of", "in", "on", "for", "me", "show", "list", "give", "get", "what", "are",
+    "is", "which", "books", "book", "papers", "paper", "articles", "article",
+    "documents", "document", "docs", "doc", "author", "written", "with", "and",
+})
+
+
+def _score_title_match(q_tokens: list[str], title: str) -> float:
+    import re
+    from difflib import SequenceMatcher
+    t_words = re.findall(r"[a-z0-9]+", (title or "").lower())
+    if not t_words or not q_tokens:
+        return 0.0
+    score = 0.0
+    strong_hits = 0
+    hits = 0
+    for qt in q_tokens:
+        if qt in t_words:
+            score += 1.0
+            hits += 1
+            if len(qt) >= 3:
+                strong_hits += 1
+        elif any(tw.startswith(qt) for tw in t_words):
+            score += 0.85
+            hits += 1
+            if len(qt) >= 3:
+                strong_hits += 1
+        elif len(qt) >= 4:
+            best = max((SequenceMatcher(None, qt, tw).ratio() for tw in t_words if len(tw) >= 3), default=0.0)
+            if best >= 0.78:
+                score += best * 0.8
+                hits += 1
+                strong_hits += 1
+    if strong_hits == 0:
+        return 0.0
+    if hits == len(q_tokens) or hits >= 2:
+        return score
+    return score if len(q_tokens) == 1 else 0.0
+
+
+def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
+                  accessible_private_ids: set[str] | None = None,
+                  folder: str = "", topic: str = "") -> list[dict]:
+    """Fuzzy title/author lookup so queries like 'find all sources from Sara G'
+    match 'The Hormone Cure — Sara Gottfried, MD' even when the author's name
+    is only in `document_title` and abbreviated/slightly misspelled."""
+    import re
+    raw_tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
+    q_tokens = [t for t in raw_tokens if t not in _TITLE_STOPWORDS]
+    if not q_tokens or not any(len(t) >= 3 for t in q_tokens):
+        return []
+    accessible_private_ids = accessible_private_ids or set()
+    filters = ["(NOT is_private OR document_id = ANY(%s))"]
+    params: list = [list(accessible_private_ids)]
+    if folder:
+        filters.append("(folder_path = %s OR starts_with(folder_path, %s))")
+        params += [folder, f"{folder}/"]
+    if topic:
+        filters.append("%s = ANY(topics)")
+        params.append(topic)
+    where = " AND ".join(filters)
+    with core_connection() as conn:
+        doc_rows = conn.execute(
+            f"SELECT DISTINCT document_id, document_title, grade FROM chunk_embeddings WHERE {where}",
+            params,
+        ).fetchall()
+        scored = []
+        for r in doc_rows:
+            s = _score_title_match(q_tokens, r["document_title"])
+            if s > 0:
+                scored.append((s, r["document_id"]))
+        if not scored:
+            return []
+        scored.sort(key=lambda x: x[0], reverse=True)
+        matched_ids = [doc_id for _, doc_id in scored[:max_docs]]
+        rows = conn.execute(
+            """
+            SELECT chunk_id AS id, document_id, document_title, grade, text,
+                   page_start, page_end, 1.0 AS score
+            FROM (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY page_start NULLS LAST, chunk_id) AS rn
+                FROM chunk_embeddings
+                WHERE document_id = ANY(%s)
+            ) sub
+            WHERE rn <= %s
+            ORDER BY document_id, rn
+            """,
+            (matched_ids, chunks_per_doc),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def count() -> int:
     with core_connection() as conn:
         row = conn.execute("SELECT count(*) AS n FROM chunk_embeddings").fetchone()

@@ -25,7 +25,7 @@
 		</div>
 	</div>
 
-	{#if !askLibrary.turns.length}
+	{#if !askLibrary.historyTurns.length}
 		<div class="al-empty">
 			<p class="hint">Try asking, or type your own question below.</p>
 			<div class="chip-row">
@@ -35,12 +35,14 @@
 			</div>
 		</div>
 	{:else}
-		{@const last = askLibrary.turns[askLibrary.turns.length - 1]}
-		<button type="button" class="al-preview" onclick={() => askLibrary.open()}>
+		{@const last = askLibrary.historyTurns[askLibrary.historyTurns.length - 1]}
+		<button type="button" class="al-preview" onclick={() => askLibrary.openHistory()} title="Click to continue this conversation">
 			<span class="al-q">{last.question}</span>
 			<span class="al-a">{(last.answer ?? '').replace(/[#*_`[\]]/g, '').slice(0, 220)}…</span>
 			{#if last.searched?.length}
-				<span class="al-meta">{last.searched.length} sources searched</span>
+				<span class="al-meta">{last.searched.length} sources searched · Click to continue</span>
+			{:else}
+				<span class="al-meta">Click to continue last conversation</span>
 			{/if}
 		</button>
 	{/if}
