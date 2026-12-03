@@ -7,6 +7,7 @@ stats and time-series history for the admin settings dashboard.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -99,6 +100,39 @@ _stats: dict[str, dict[str, Any]] = {
 }
 
 _model_stats: dict[str, dict[str, Any]] = {}
+_model_stats_loaded = False
+_MODEL_STATS_KEY = "token_tracker_model_stats"
+
+
+def _load_model_stats_locked() -> None:
+    global _model_stats_loaded
+    if _model_stats_loaded:
+        return
+    _model_stats_loaded = True
+    try:
+        from app import core_store
+        raw = core_store.get_setting(_MODEL_STATS_KEY, "")
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                for m, data in parsed.items():
+                    if isinstance(data, dict):
+                        data["roles"] = set(data.get("roles") or [])
+                        _model_stats[m] = data
+    except Exception:
+        pass
+
+
+def _save_model_stats_locked() -> None:
+    try:
+        from app import core_store
+        serializable = {
+            m: {**data, "roles": sorted(data.get("roles") or [])}
+            for m, data in _model_stats.items()
+        }
+        core_store.set_setting(_MODEL_STATS_KEY, json.dumps(serializable))
+    except Exception:
+        pass
 
 _current_window_deltas: dict[str, dict[str, int]] = {
     r: {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "calls": 0}
@@ -126,6 +160,7 @@ def record_tokens(role: Any, input_tokens: int, output_tokens: int, model: str |
 
     now_ts = time.time()
     with _lock:
+        _load_model_stats_locked()
         s = _stats[role_key]
         s["input_tokens"] += inp
         s["output_tokens"] += out
@@ -168,6 +203,7 @@ def record_tokens(role: Any, input_tokens: int, output_tokens: int, model: str |
             ms["last_cost_usd"] = call_cost
             ms["last_role"] = role_key
             ms["last_used_ts"] = now_ts
+            _save_model_stats_locked()
 
         w = _current_window_deltas[role_key]
         w["input_tokens"] += inp
@@ -209,6 +245,7 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
     grand_cost = 0.0
 
     with _lock:
+        _load_model_stats_locked()
         current_stats = {r: dict(data) for r, data in _stats.items()}
         current_models = {
             m: {**data, "roles": sorted(data["roles"])}

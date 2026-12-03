@@ -2701,6 +2701,7 @@ def admin_system_usage(_admin: dict = Depends(auth.require_admin)) -> dict:
         "samples": _usage_history,
         "interval_s": _USAGE_SAMPLE_INTERVAL_S,
         "agents": agent_data["agents"],
+        "models": agent_data["models"],
         "totals": agent_data["totals"],
         "llm_provider": agent_data["llm_provider"],
     }
