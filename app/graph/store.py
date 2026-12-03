@@ -1447,3 +1447,75 @@ def fetch_hop_neighbors(frontier_ids: list[str], visited_ids: set[str],
         and (not c.get("is_private") or c.get("document_id") in accessible_private_ids)
         and in_scope(c, folder, topic)
     ]
+
+
+def fetch_ppr_subgraph(
+    seed_ids: list[str],
+    max_degree: int = 300,
+    max_chunks: int = 180,
+) -> dict:
+    """Fetch a bounded local Chunk-Entity-Chunk subgraph around `seed_ids`
+    with inverse-degree weights `1 / sqrt(deg(e))` for Personalized PageRank
+    propagation (`app/retrieval/ppr.py`)."""
+    if not seed_ids:
+        return {"edges": [], "chunks": {}}
+    import math
+    edges: list[tuple[str, str, float]] = []
+    chunks: dict[str, dict] = {}
+    with session() as s:
+        # 1. Seed chunks -> degree-bounded entities -> neighbor chunks
+        recs = s.run(
+            """
+            UNWIND $seed_ids AS sid
+            MATCH (seed:Chunk {id: sid})-[:MENTIONS]->(e:Entity)
+            WITH seed, e, COUNT { (e)--() } AS deg
+            WHERE deg >= 2 AND deg <= $max_degree
+            ORDER BY deg ASC
+            WITH seed, e, deg LIMIT 250
+            MATCH (e)<-[:MENTIONS]-(nbr:Chunk)
+            MATCH (doc:Document)-[:HAS_CHUNK]->(nbr)
+            RETURN seed.id AS seed_id, e.id AS entity_id, deg,
+                   nbr.id AS id, nbr.text AS text, nbr.chunk_index AS chunk_index,
+                   nbr.page_start AS page_start, nbr.page_end AS page_end,
+                   doc.id AS document_id, doc.title AS document_title, doc.grade AS grade,
+                   coalesce(doc.is_private, false) AS is_private,
+                   coalesce(doc.folder_path, '') AS folder_path,
+                   coalesce(doc.topics, []) AS topics
+            LIMIT $max_rows
+            """,
+            seed_ids=seed_ids, max_degree=max_degree, max_rows=max_chunks * 3,
+        )
+        for r in recs:
+            d = dict(r)
+            deg = max(2, int(d.pop("deg", 2)))
+            w = 1.0 / math.sqrt(deg)
+            sid = d.pop("seed_id")
+            eid = d.pop("entity_id")
+            edges.append((sid, eid, w))
+            edges.append((eid, d["id"], w))
+            chunks.setdefault(d["id"], d)
+
+        # 2. Direct NEXT_CHUNK sequence links from seed chunks
+        seq_recs = s.run(
+            """
+            UNWIND $seed_ids AS sid
+            MATCH (seed:Chunk {id: sid})-[:NEXT_CHUNK]-(nbr:Chunk)
+            MATCH (doc:Document)-[:HAS_CHUNK]->(nbr)
+            RETURN seed.id AS seed_id,
+                   nbr.id AS id, nbr.text AS text, nbr.chunk_index AS chunk_index,
+                   nbr.page_start AS page_start, nbr.page_end AS page_end,
+                   doc.id AS document_id, doc.title AS document_title, doc.grade AS grade,
+                   coalesce(doc.is_private, false) AS is_private,
+                   coalesce(doc.folder_path, '') AS folder_path,
+                   coalesce(doc.topics, []) AS topics
+            LIMIT $max_seq
+            """,
+            seed_ids=seed_ids, max_seq=len(seed_ids) * 2,
+        )
+        for r in seq_recs:
+            d = dict(r)
+            sid = d.pop("seed_id")
+            edges.append((sid, d["id"], 0.6))
+            chunks.setdefault(d["id"], d)
+
+    return {"edges": edges, "chunks": chunks}

@@ -23,7 +23,7 @@ from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..graph import store
 from ..patient.context import PatientContext
-from . import seed_search
+from . import ppr, seed_search
 from .seed_search import SeedResult
 
 cfg = get_config()
@@ -267,10 +267,21 @@ class GraphTraversalRetriever:
                 stopped_reason = "max_depth_reached"
                 break
 
-            candidates = store.fetch_hop_neighbors(
-                frontier, visited, self.min_grade, self.max_candidates_per_hop,
-                weights=self.weights, accessible_private_ids=self.accessible_private_ids,
-                folder=self.folder, topic=self.topic)
+            candidates = []
+            try:
+                candidates = ppr.rank_ppr_candidates(
+                    frontier, visited,
+                    accessible_private_ids=self.accessible_private_ids,
+                    folder=self.folder, topic=self.topic,
+                    top_k=self.max_candidates_per_hop,
+                )
+            except Exception:
+                candidates = []
+            if not candidates:
+                candidates = store.fetch_hop_neighbors(
+                    frontier, visited, self.min_grade, self.max_candidates_per_hop,
+                    weights=self.weights, accessible_private_ids=self.accessible_private_ids,
+                    folder=self.folder, topic=self.topic)
             if not candidates:
                 stopped_reason = "no_new_candidates"
                 break
@@ -368,11 +379,22 @@ def two_stage_discover(
 
     frontier_ids = list(broad_seed.seed_chunk_ids)
     visited_ids = set(frontier_ids)
-    raw_neighbors = store.fetch_hop_neighbors(
-        frontier_ids, visited_ids, min_grade, cfg.traversal_stage1_hop_limit,
-        weights=weights, accessible_private_ids=accessible_private_ids,
-        folder=folder, topic=topic,
-    )
+    raw_neighbors = []
+    try:
+        raw_neighbors = ppr.rank_ppr_candidates(
+            frontier_ids, visited_ids,
+            accessible_private_ids=accessible_private_ids,
+            folder=folder, topic=topic,
+            top_k=cfg.traversal_stage1_hop_limit,
+        )
+    except Exception:
+        raw_neighbors = []
+    if not raw_neighbors:
+        raw_neighbors = store.fetch_hop_neighbors(
+            frontier_ids, visited_ids, min_grade, cfg.traversal_stage1_hop_limit,
+            weights=weights, accessible_private_ids=accessible_private_ids,
+            folder=folder, topic=topic,
+        )
 
     combined_by_id: dict[str, dict] = {}
     for cid in broad_seed.seed_chunk_ids:

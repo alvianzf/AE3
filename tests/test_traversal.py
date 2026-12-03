@@ -229,6 +229,40 @@ class TraversalStoppingTests(unittest.TestCase):
         )
         self.assertEqual(usage, {"input_tokens": 12, "output_tokens": 4})
 
+    def test_personalized_pagerank_ranks_multi_path_entity_bridge_highest(self):
+        from app.retrieval.ppr import personalized_pagerank
+        # Seed s1 connects via e1 (high weight) and e2 (high weight) to c_strong,
+        # while c_weak only connects via a single lower-weight edge.
+        edges = [
+            ("s1", "e1", 0.7), ("e1", "c_strong", 0.7),
+            ("s1", "e2", 0.7), ("e2", "c_strong", 0.7),
+            ("s1", "e3", 0.2), ("e3", "c_weak", 0.2),
+        ]
+        scores = personalized_pagerank(edges, {"s1": 1.0})
+        self.assertGreater(scores["c_strong"], scores["c_weak"])
+
+    def test_rank_ppr_candidates_filters_visited_and_private_scope(self):
+        from app.retrieval.ppr import rank_ppr_candidates
+        subgraph = {
+            "edges": [("s1", "e1", 0.8), ("e1", "c1", 0.8), ("e1", "c_priv", 0.9)],
+            "chunks": {
+                "c1": {
+                    "id": "c1", "text": "public passage", "document_id": "d1",
+                    "document_title": "Public Book", "grade": 8, "is_private": False,
+                    "folder_path": "", "topics": [],
+                },
+                "c_priv": {
+                    "id": "c_priv", "text": "private passage", "document_id": "d_priv",
+                    "document_title": "Private Book", "grade": 9, "is_private": True,
+                    "folder_path": "", "topics": [],
+                },
+            },
+        }
+        with patch("app.retrieval.ppr.store.fetch_ppr_subgraph", return_value=subgraph), \
+             patch("app.retrieval.ppr.store.in_scope", return_value=True):
+            ranked = rank_ppr_candidates(["s1"], visited_ids={"s1"}, accessible_private_ids=set())
+        self.assertEqual([c["id"] for c in ranked], ["c1"])
+
 
 if __name__ == "__main__":
     unittest.main()
