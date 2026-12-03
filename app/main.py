@@ -4040,7 +4040,9 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                 # "## Next steps" structure and client-consultation framing
                 # in a flow that has no client at all, just a library
                 # question. No `patient` param here on purpose, same reason.
-                for kind, payload in reasoner.library_answer_streaming(reasoner_question, traversal):
+                for kind, payload in reasoner.library_answer_streaming(
+                        reasoner_question, traversal,
+                        allow_thinking=(body.retrieval_mode == "deep_research")):
                     if kind == "delta":
                         yield _sse({"event": "answer_delta", "text": payload})
                     elif kind == "thinking":
@@ -4087,7 +4089,8 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
                 "grade": node.get("grade"), "snippet": node.get("text") or node.get("name") or "",
                 "kind": "chunk" if node.get("text") is not None else "entity", "locator": _locator(node),
             }
-            for i, node in enumerate(traversal.accumulated) if (i + 1) in cited_k
+            for i, node in enumerate(traversal.accumulated)
+            if ((i + 1) in cited_k if cited_k else i < 5)
         ]
         searched = list(_dedupe_searched_documents(traversal.accumulated, cited_k).values())
         turn = core_store.add_library_chat_turn(

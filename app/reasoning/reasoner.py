@@ -266,6 +266,16 @@ def revise_unsupported_fast(
     return ReasonedAnswer(text=text or draft_text, usage=usage, citations=traversal.accumulated)
 
 
+def _reasoner_stream_kwargs(client, allow_thinking: bool) -> dict:
+    if allow_thinking:
+        return {}
+    kwargs: dict = {"extra_body": {**NO_THINKING, "reasoning_effort": "minimal"}}
+    if isinstance(client, LLMClient) and client.model != "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+        kwargs["model_override"] = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        kwargs["fallback_model"] = client.model
+    return kwargs
+
+
 def answer_streaming(question: str, patient: PatientContext, traversal: TraversalResult,
                      unsupported: list[str] | None = None, pattern_context: str | None = None,
                      allow_thinking: bool = True):
@@ -287,12 +297,7 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
     client = get_client(Role.REASONER)
-    extra_kwargs = {} if allow_thinking else {
-        "extra_body": {**NO_THINKING, "reasoning_effort": "minimal"},
-    }
-    if not allow_thinking and isinstance(client, LLMClient) and client.model != "deepseek-ai/DeepSeek-V4.1-Flash-1017":
-        extra_kwargs["model_override"] = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-        extra_kwargs["fallback_model"] = client.model
+    extra_kwargs = _reasoner_stream_kwargs(client, allow_thinking)
     for kind, payload in client.chat_text_stream(
         REASONER_SYSTEM, prompt, max_tokens=8_192, **extra_kwargs):
         if kind == "delta":
@@ -377,7 +382,8 @@ def _build_library_prompt(question: str, traversal: TraversalResult,
 
 
 def library_answer_streaming(question: str, traversal: TraversalResult,
-                             pattern_context: str | None = None):
+                             pattern_context: str | None = None,
+                             allow_thinking: bool = True):
     """Same streaming (kind, payload) contract as answer_streaming() above,
     for "Ask the Library" (app/main.py's me_library_chat) — deliberately
     has no `patient` parameter at all: there is no client in this flow, so
@@ -386,10 +392,10 @@ def library_answer_streaming(question: str, traversal: TraversalResult,
     prompt = _build_library_prompt(question, traversal, pattern_context)
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
-    # Same "let the Reasoner actually think" reasoning as answer() above,
-    # including the capped max_tokens and the ("thinking", ...) passthrough.
-    for kind, payload in get_client(Role.REASONER).chat_text_stream(
-            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=8_192):
+    client = get_client(Role.REASONER)
+    extra_kwargs = _reasoner_stream_kwargs(client, allow_thinking)
+    for kind, payload in client.chat_text_stream(
+            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=8_192, **extra_kwargs):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -985,10 +991,7 @@ def generate_session_document_streaming(
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
     client = get_client(Role.REASONER)
-    stream_kwargs: dict = {"extra_body": {**NO_THINKING, "reasoning_effort": "minimal"}}
-    if isinstance(client, LLMClient) and client.model != "deepseek-ai/DeepSeek-V4.1-Flash-1017":
-        stream_kwargs["model_override"] = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-        stream_kwargs["fallback_model"] = client.model
+    stream_kwargs = _reasoner_stream_kwargs(client, allow_thinking=False)
     for kind_, payload in client.chat_text_stream(
             _DOCUMENT_SYSTEM[kind], prompt, max_tokens=8_192, **stream_kwargs):
         if kind_ == "delta":
