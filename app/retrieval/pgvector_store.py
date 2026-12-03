@@ -440,6 +440,7 @@ def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
             params,
         ).fetchall()
         scored = []
+        multi_hit_scored = []
         for r in doc_rows:
             if not q_tokens:
                 scored.append((float(r["grade"] or 0), r["document_id"]))
@@ -449,6 +450,10 @@ def search_titles(query: str, max_docs: int = 8, chunks_per_doc: int = 2,
             s = _score_title_match(q_tokens, searchable)
             if s > 0:
                 scored.append((s, r["document_id"]))
+                if len(q_tokens) >= 2 and s >= 1.4:
+                    multi_hit_scored.append((s, r["document_id"]))
+        if multi_hit_scored:
+            scored = multi_hit_scored
         if not scored:
             return []
         scored.sort(key=lambda x: x[0], reverse=True)

@@ -140,7 +140,13 @@ REASONER_SYSTEM = (
     "list, or show sources, books, papers, or documents (e.g. 'Find all sources "
     "from Sara Gottfried'), list EVERY distinct matching source document present "
     "in the context by its exact title with its inline citation [n] and trust "
-    "score — do not replace the list with a biographical description of the author."
+    "score — do not replace the list with a biographical description of the author.\n\n"
+    "Functional-medicine clinical utility: when answering biomarker, protocol, "
+    "or root-cause questions, give the practitioner what they actually need to "
+    "act — (1) clinical pattern interpretation and underlying mechanisms [n], "
+    "(2) specific dosing/timing, food/lifestyle levers, or confirmatory labs "
+    "when supported by the context [n], and (3) explicit contraindications, "
+    "drug-nutrient/herb interactions, or red flags if present in the sources [n]."
 )
 
 
@@ -401,7 +407,12 @@ LIBRARY_CHAT_SYSTEM = (
     "with its inline citation [n] and trust score (and a one-line summary "
     "of what that source covers if evident from the passages). NEVER "
     "respond with only a biographical description of the author instead "
-    "of listing the sources."
+    "of listing the sources.\n\n"
+    "Functional-medicine utility: for clinical, biomarker, root-cause, or "
+    "protocol questions, give the practitioner concrete, actionable synthesis "
+    "— pattern interpretation, physiological mechanisms, specific dosing/timing "
+    "or confirmatory tests, and contraindications/interactions whenever "
+    "supported by the cited passages [n]."
 )
 
 
