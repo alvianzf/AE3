@@ -144,9 +144,13 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
     pulled out so decompose_query()'s 1-3 sub-queries can each run this
     independently and have their results merged before rerank/cap."""
     search_query, query_usage = form_search_query(sub_question, patient)
-    query_text = f"{patient.as_query_text()}\n\nQuestion: {search_query}"
-    raw_text = f"{patient.as_query_text()}\n\nQuestion: {sub_question}"
+    patient_text = patient.as_query_text()
+    query_text = f"{patient_text}\n\nQuestion: {search_query}" if patient_text else search_query
+    # Keep raw_text unconditioned by patient labs/history so dense patient
+    # context never dilutes exact question terms (e.g. '16-OH-E1', '2-OH-E1').
+    raw_text = sub_question
     query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([query_text, raw_text])
+    ft_query = f"{sub_question} {search_query}".strip()
     with ThreadPoolExecutor(max_workers=3) as pool:
         rows_future = pool.submit(
             search, query_embedding, top_k=top_k, min_grade=min_grade,
@@ -155,7 +159,7 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
             search, raw_embedding, top_k=top_k, min_grade=min_grade,
             accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
         fulltext_rows_future = pool.submit(
-            search_fulltext, search_query, top_k=top_k, min_grade=min_grade,
+            search_fulltext, ft_query, top_k=top_k, min_grade=min_grade,
             accessible_private_ids=accessible_private_ids, folder=folder, topic=topic)
         rows = rows_future.result()
         raw_rows = raw_rows_future.result()

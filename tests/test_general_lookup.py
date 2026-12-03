@@ -403,6 +403,32 @@ class LookupDecompositionTests(unittest.TestCase):
         self.assertIn("tsh*", _fuzzy_lucene_query("progesterone TSH"))
         self.assertNotIn("AND", _fuzzy_lucene_query("progesterone AND vitex OR NOT"))
 
+    def test_raw_embedding_is_not_diluted_by_patient_context(self):
+        patient = PatientContext(
+            client_id="c1", name="Jane", dob="1988-01-01", country="US",
+            conditions=["Fatigue", "Luteal phase defect"],
+            recent_labs=[{"content": "Ferritin 18 ng/mL, TSH 3.8 mIU/L", "date": "2026-11-15"}],
+        )
+        embedded_inputs = []
+
+        def fake_embed(texts):
+            embedded_inputs.extend(texts)
+            return [[0.1] for _ in texts]
+
+        with patch("app.retrieval.general_lookup.decompose_query", side_effect=_no_decompose), \
+             patch("app.retrieval.general_lookup.form_search_query",
+                   return_value=("estrogen hydroxylation", {"input_tokens": 0, "output_tokens": 0})), \
+             patch("app.retrieval.general_lookup.get_client") as mocked_get_client, \
+             patch("app.retrieval.general_lookup.search", return_value=[]), \
+             patch("app.retrieval.general_lookup.search_fulltext", return_value=[]), \
+             patch("app.retrieval.general_lookup.rerank", return_value=([], {"input_tokens": 0, "output_tokens": 0})):
+            mocked_get_client.return_value.embed.side_effect = fake_embed
+            general_lookup.lookup("How do I interpret elevated 16-OH-E1 with low 2-OH-E1?", patient, min_grade=1)
+
+        self.assertEqual(len(embedded_inputs), 2)
+        self.assertIn("Ferritin 18", embedded_inputs[0])
+        self.assertEqual(embedded_inputs[1], "How do I interpret elevated 16-OH-E1 with low 2-OH-E1?")
+
     def test_source_listing_query_detection_and_token_extraction(self):
         from app.retrieval.pgvector_store import _extract_title_tokens, _score_title_match, is_source_listing_query
         positive_queries = [
