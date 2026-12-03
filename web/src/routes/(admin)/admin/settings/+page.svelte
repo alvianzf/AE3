@@ -460,8 +460,9 @@
 		</div>
 	</section>
 
-	<!-- Superadmin AI Model Provider Switch -->
+	<!-- Superadmin AI Model Provider Switch & Nebius Budget (2-column row) -->
 	{#if isSuperadmin}
+		<div class="superadmin-two-col">
 		<section class="block">
 			<div class="block-head">
 				<span class="block-ico"><Icon name="settings" size={16} /></span>
@@ -555,6 +556,7 @@
 				</button>
 			</div>
 		</section>
+		</div>
 
 		<!-- Superadmin Model Cost & Consumption Breakdown -->
 		<section class="block">
@@ -651,6 +653,26 @@
 		border: 1px solid var(--glass-border);
 		border-radius: var(--r-lg);
 		background: var(--panel-2);
+	}
+
+	.superadmin-two-col {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: var(--space-4);
+		margin-bottom: var(--space-5);
+		align-items: stretch;
+	}
+
+	.superadmin-two-col .block {
+		margin-bottom: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	@media (max-width: 960px) {
+		.superadmin-two-col {
+			grid-template-columns: 1fr;
+		}
 	}
 
 	.block-head-wrap {
