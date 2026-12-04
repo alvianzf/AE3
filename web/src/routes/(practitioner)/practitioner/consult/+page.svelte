@@ -1192,7 +1192,7 @@
 											<Chip tone="neutral">{entry.kind}</Chip>
 											<span class="hint">{(entry.recorded_at ?? entry.created_at ?? '').slice(0, 10)}</span>
 										</div>
-										<p class="rec-text">{entry.summary || entry.content}</p>
+										<div class="rec-md answer">{@html renderAnswerHtml(entry.file?.ai_summary || entry.summary || entry.content || '')}</div>
 									</li>
 								{/each}
 							</ul>
@@ -1299,6 +1299,17 @@
 	.rec-row-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: .25rem; }
 	.rec-kind { font-size: var(--text-xs); font-weight: 700; color: var(--accent-ink); display: block; margin-bottom: .15rem; }
 	.rec-text { margin: 0; font-size: var(--text-xs); color: var(--ink); line-height: 1.45; white-space: pre-wrap; }
+	.rec-md { font-size: var(--text-xs); color: var(--ink); line-height: 1.45; min-width: 0; }
+	.rec-md :global(p) { margin: .2rem 0; }
+	.rec-md :global(ul), .rec-md :global(ol) { margin: .25rem 0; padding-left: 1.15rem; }
+	.rec-md :global(table) {
+		display: block; overflow-x: auto; max-width: 100%; border-collapse: collapse;
+		margin: .4rem 0; font-size: 11px;
+	}
+	.rec-md :global(th), .rec-md :global(td) {
+		border: 1px solid var(--line); padding: .3rem .45rem; text-align: left; vertical-align: top;
+	}
+	.rec-md :global(th) { background: var(--panel-2); font-weight: 650; }
 	/* Focus mode: sessions + chat collapse to make room for a long client
 	   report — kept in the DOM (not unmounted) so chat state survives
 	   toggling back out (ux-implementation-spec.md#2). */

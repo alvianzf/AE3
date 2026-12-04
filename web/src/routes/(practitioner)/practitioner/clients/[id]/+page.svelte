@@ -10,6 +10,7 @@
 	import Tabs from '$lib/components/Tabs.svelte';
 	import { chunkedUpload } from '$lib/chunkedUpload';
 	import { fileDrop } from '$lib/fileDrop';
+	import { renderAnswerHtml } from '$lib/markdown';
 
 	let { data } = $props();
 	// Split out of one long scroll into tabs (ux-implementation-spec.md#1) —
@@ -505,9 +506,9 @@
 										<button type="button" class="remove" onclick={() => removeEntry(e.id)} disabled={deletingEntry === e.id} title="Remove">×</button>
 									</div>
 									{#if e.file?.ai_summary}
-										<p class="ai-summary">{e.file.ai_summary}</p>
+										<div class="record-md answer ai-summary">{@html renderAnswerHtml(e.file.ai_summary)}</div>
 									{:else}
-										<p class="content">{entryText(e.content)}</p>
+										<div class="record-md answer content">{@html renderAnswerHtml(entryText(e.content))}</div>
 									{/if}
 									{#if e.file?.ai_highlights?.length}
 										<ul class="highlights">
@@ -613,6 +614,17 @@
 	.session { display: grid; gap: .35rem; }
 	.session-docs { margin: .2rem 0 0 1rem; }
 	.sr { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+	.record-md { font-size: var(--text-sm); line-height: 1.5; color: var(--ink); min-width: 0; }
+	.record-md :global(p) { margin: .25rem 0; }
+	.record-md :global(ul), .record-md :global(ol) { margin: .3rem 0; padding-left: 1.25rem; }
+	.record-md :global(table) {
+		display: block; overflow-x: auto; max-width: 100%; border-collapse: collapse;
+		margin: .5rem 0; font-size: var(--text-xs);
+	}
+	.record-md :global(th), .record-md :global(td) {
+		border: 1px solid var(--line); padding: .35rem .55rem; text-align: left; vertical-align: top;
+	}
+	.record-md :global(th) { background: var(--panel-2); font-weight: 650; }
 	.summary { margin: 0; padding: var(--space-3); background: var(--panel-2); border-radius: var(--r); font-size: var(--text-sm); white-space: pre-wrap; }
 	.entry-form { display: grid; gap: var(--space-3); }
 	.entries { margin-top: var(--space-4); }
