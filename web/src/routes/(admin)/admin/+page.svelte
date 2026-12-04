@@ -92,23 +92,23 @@
 	.cols-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(21rem, 1fr)); gap: var(--space-5); align-items: start; }
 	.block {
 		background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
-		box-shadow: var(--shadow); padding: var(--space-5);
+		box-shadow: var(--shadow); padding: var(--space-5); min-width: 0; overflow: hidden;
 	}
 	.block-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-4); }
 	.block h2, .block-head h2 { font-size: 1.05rem; font-weight: 700; color: var(--ink); letter-spacing: -.01em; margin: 0; }
-	.see-all { font-size: var(--text-sm); font-weight: 600; color: var(--accent-ink); text-decoration: none; }
+	.see-all { font-size: var(--text-sm); font-weight: 600; color: var(--accent-ink); text-decoration: none; white-space: nowrap; flex-shrink: 0; }
 	.see-all:hover { text-decoration: underline; }
 	.empty-text { padding: var(--space-4) 0; text-align: center; color: var(--muted); }
 
-	.activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+	.activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; min-width: 0; }
 	.activity-list li {
-		display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; font-size: var(--text-sm);
+		display: flex; align-items: center; gap: .65rem; flex-wrap: nowrap; min-width: 0; font-size: var(--text-sm);
 		padding: .5rem .65rem; border-radius: 8px; transition: background .12s var(--ease);
 	}
 	.activity-list li:hover { background: var(--panel-2); }
 	.who { font-weight: 600; color: var(--ink); font-size: var(--text-sm); }
-	.when { margin-left: auto; color: var(--muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-	.doc-ico { color: var(--muted); display: grid; place-items: center; }
-	.doc-link { color: var(--ink); font-weight: 500; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+	.when { margin-left: auto; color: var(--muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; flex-shrink: 0; white-space: nowrap; }
+	.doc-ico { color: var(--muted); display: grid; place-items: center; flex-shrink: 0; }
+	.doc-link { color: var(--ink); font-weight: 500; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0%; min-width: 0; }
 	.doc-link:hover { color: var(--accent-ink); }
 </style>
