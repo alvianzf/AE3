@@ -64,6 +64,28 @@
 	let quickEntryKind = $state('lab');
 	let quickEntryContent = $state('');
 	let savingQuickEntry = $state(false);
+	let rightTab = $state<'drafts' | 'record'>('drafts');
+	let clientRecord = $state<{ entries: any[]; clinical_state: any[] }>({ entries: [], clinical_state: [] });
+	let loadingRecord = $state(false);
+
+	async function loadClientRecord(id: string) {
+		if (!id) {
+			clientRecord = { entries: [], clinical_state: [] };
+			return;
+		}
+		loadingRecord = true;
+		try {
+			clientRecord = await get(fetch, `/me/clients/${id}/record`);
+		} catch {
+			clientRecord = { entries: [], clinical_state: [] };
+		} finally {
+			loadingRecord = false;
+		}
+	}
+
+	$effect(() => {
+		loadClientRecord(clientId);
+	});
 
 	async function saveQuickEntry(e: Event) {
 		e.preventDefault();
@@ -77,6 +99,7 @@
 			toast('Added to client record.');
 			quickEntryContent = '';
 			quickEntryOpen = false;
+			await loadClientRecord(clientId);
 		} catch (err: any) {
 			toast(err?.message || 'Failed to add entry', 'alert');
 		} finally {
@@ -1120,7 +1143,64 @@
 	</section>
 
 	<aside class="cpane doc" class:active={activePane === 'doc'}>
-		{#if sessionId}
+		<div class="right-tabs">
+			<button type="button" class:on={rightTab === 'drafts'} onclick={() => (rightTab = 'drafts')}>
+				Drafts
+			</button>
+			<button type="button" class:on={rightTab === 'record'} onclick={() => (rightTab = 'record')} disabled={!clientId}>
+				Client Record ({clientRecord.entries.length})
+			</button>
+		</div>
+
+		{#if rightTab === 'record'}
+			<div class="record-drawer">
+				{#if !clientId}
+					<p class="hint">Select a client to view their clinical record.</p>
+				{:else if loadingRecord}
+					<p class="hint"><Spinner size={14} /> Loading client record…</p>
+				{:else}
+					<div class="rec-head">
+						<strong>{selectedClient?.name ?? 'Client'}&rsquo;s Record</strong>
+						<button type="button" class="quick-entry-btn" onclick={() => (quickEntryOpen = true)}>
+							<Icon name="plus" size={12} /> Add
+						</button>
+					</div>
+
+					{#if clientRecord.clinical_state?.length}
+						<div class="rec-section">
+							<h4>Active Biomarkers &amp; State</h4>
+							<ul class="rec-list">
+								{#each clientRecord.clinical_state as st}
+									<li>
+										<span class="rec-kind">{st.marker || st.kind || 'State'}</span>
+										<span class="rec-text">{st.value ?? st.summary ?? st.content ?? ''}</span>
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{/if}
+
+					<div class="rec-section">
+						<h4>Entries &amp; Labs ({clientRecord.entries.length})</h4>
+						{#if clientRecord.entries.length === 0}
+							<p class="hint">No record entries yet. Click + Add to log a lab, condition, medication, or note.</p>
+						{:else}
+							<ul class="rec-list">
+								{#each clientRecord.entries as entry (entry.id)}
+									<li>
+										<div class="rec-row-top">
+											<Chip tone="neutral">{entry.kind}</Chip>
+											<span class="hint">{(entry.recorded_at ?? entry.created_at ?? '').slice(0, 10)}</span>
+										</div>
+										<p class="rec-text">{entry.summary || entry.content}</p>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{:else if sessionId}
 			<DocumentPane
 				{clientId} {sessionId} bind:kind={docKind} {documents} {turns}
 				autoDrafting={autoRedrafting[docKind]}
@@ -1201,6 +1281,24 @@
 		font: inherit; font-weight: 400; padding: .5rem .65rem; border-radius: 8px;
 		border: 1px solid var(--line); background: var(--panel); color: var(--ink);
 	}
+	.right-tabs {
+		display: flex; gap: .35rem; padding: .45rem .65rem; border-bottom: 1px solid var(--line);
+		background: var(--panel); flex-shrink: 0;
+	}
+	.right-tabs button {
+		flex: 1; padding: .38rem .6rem; border-radius: 7px; border: 1px solid transparent;
+		background: transparent; color: var(--muted); font-size: var(--text-xs); font-weight: 600; cursor: pointer;
+	}
+	.right-tabs button.on { background: var(--accent-soft, #eef2ff); color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+	.right-tabs button:disabled { opacity: .45; cursor: not-allowed; }
+	.record-drawer { padding: .85rem; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: .85rem; }
+	.rec-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+	.rec-section h4 { margin: 0 0 .45rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+	.rec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .45rem; }
+	.rec-list li { padding: .55rem .65rem; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+	.rec-row-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: .25rem; }
+	.rec-kind { font-size: var(--text-xs); font-weight: 700; color: var(--accent-ink); display: block; margin-bottom: .15rem; }
+	.rec-text { margin: 0; font-size: var(--text-xs); color: var(--ink); line-height: 1.45; white-space: pre-wrap; }
 	/* Focus mode: sessions + chat collapse to make room for a long client
 	   report — kept in the DOM (not unmounted) so chat state survives
 	   toggling back out (ux-implementation-spec.md#2). */

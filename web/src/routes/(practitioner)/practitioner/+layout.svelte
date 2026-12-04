@@ -55,9 +55,10 @@
 		if (omniLoaded || !isPro) return;
 		omniLoaded = true;
 		const clients = await get(fetch, '/me/clients').catch(() => []);
-		searchExtra = (clients ?? []).map((c: any) => ({
-			label: c.name, href: `/practitioner/clients/${c.id}`, icon: 'users', group: 'Clients'
-		}));
+		searchExtra = (clients ?? []).flatMap((c: any) => [
+			{ label: `Consult: ${c.name}`, href: `/practitioner/consult?client=${c.id}`, icon: 'message', group: 'Jump to Consult' },
+			{ label: `Record: ${c.name}`, href: `/practitioner/clients/${c.id}`, icon: 'users', group: 'Client Records' }
+		]);
 	}
 
 	const paletteItems = $derived([...items.map((i) => ({ ...i, group: i.locked ? 'Pro' : 'Practitioner' })), ...searchExtra]);

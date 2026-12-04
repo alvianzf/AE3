@@ -26,6 +26,7 @@
 
 	const firstName = $derived((data.profile?.name ?? data.session?.name ?? '').replace(/^Dr\.?\s+/i, '').split(/\s+/)[0]);
 	const recentConsults = $derived((data.recentSessions ?? []).slice(0, 5));
+	const unviewedClients = $derived((data.clients ?? []).filter((c: any) => c.has_unviewed_intake));
 	// tour_completed already gates the onboarding Tour (+layout.svelte), so
 	// it's a correct, free proxy for "has this practitioner been here
 	// before" — no new field needed to stop "Welcome back" showing on a
@@ -107,38 +108,45 @@
 
 				<section class="block">
 					<div class="block-head">
-						<h2>Clinical tools</h2>
+						<h2>Needs attention</h2>
+						{#if unviewedClients.length}
+							<a class="see-all" href="/practitioner/clients?filter=intake">View all ({unviewedClients.length}) →</a>
+						{/if}
 					</div>
-					<div class="tools-grid">
-						<a class="tool-card" href="/practitioner/consult">
-							<span class="tool-ico"><Icon name="message" size={18} /></span>
-							<div class="tool-text">
-								<strong>Clinical Consult</strong>
-								<span>Ask grounded questions with multi-hop citations</span>
-							</div>
-						</a>
-						<a class="tool-card" href="/practitioner/clients">
-							<span class="tool-ico"><Icon name="users" size={18} /></span>
-							<div class="tool-text">
-								<strong>Client Vaults</strong>
-								<span>Client conditions, labs, medications and intakes</span>
-							</div>
-						</a>
-						<a class="tool-card" href="/practitioner/questionnaires">
-							<span class="tool-ico"><Icon name="clipboard" size={18} /></span>
-							<div class="tool-text">
-								<strong>Intake</strong>
-								<span>Customize onboarding intake forms</span>
-							</div>
-						</a>
-						<a class="tool-card" href="/practitioner/knowledge">
-							<span class="tool-ico"><Icon name="book" size={18} /></span>
-							<div class="tool-text">
-								<strong>Library Weights</strong>
-								<span>Fine-tune knowledge base retrieval priorities</span>
-							</div>
-						</a>
-					</div>
+					{#if unviewedClients.length}
+						<ul class="consult-list">
+							{#each unviewedClients.slice(0, 5) as c (c.id)}
+								<li>
+									<a href="/practitioner/consult?client={c.id}">
+										<span class="avatar-sm">{(c.name ?? '?').charAt(0)}</span>
+										<div class="consult-info">
+											<span class="who">{c.name}</span>
+											<span class="hint">New intake response ready · Click to start consult</span>
+										</div>
+										<span class="when">Consult →</span>
+									</a>
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="hint empty-text" style="margin-bottom: .75rem;">All client intakes reviewed.</p>
+						<div class="tools-grid">
+							<a class="tool-card" href="/practitioner/consult">
+								<span class="tool-ico"><Icon name="message" size={18} /></span>
+								<div class="tool-text">
+									<strong>Clinical Consult</strong>
+									<span>Start or resume a client consultation</span>
+								</div>
+							</a>
+							<a class="tool-card" href="/practitioner/clients?new=1">
+								<span class="tool-ico"><Icon name="plus" size={18} /></span>
+								<div class="tool-text">
+									<strong>Add Client</strong>
+									<span>Create a client &amp; start consult</span>
+								</div>
+							</a>
+						</div>
+					{/if}
 				</section>
 			</div>
 		{/if}
