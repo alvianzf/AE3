@@ -66,8 +66,9 @@ class LibraryChatPromptTests(unittest.TestCase):
         ]
         prompt = reasoner._build_library_prompt("Find all sources from Sara Gottfried", _traversal(citations), None)
         self.assertIn("Unique source documents retrieved", prompt)
-        self.assertIn("[1] The Hormone Cure — Sara Gottfried, MD (trust 8/10)", prompt)
-        self.assertIn("[3] Women, Food, and Hormones – Sara Gottfried, MD (trust 8/10)", prompt)
+        self.assertIn("[1] The Hormone Cure — Sara Gottfried, MD", prompt)
+        self.assertIn("[3] Women, Food, and Hormones – Sara Gottfried, MD", prompt)
+        self.assertNotIn("trust ", prompt.lower())
 
 
 if __name__ == "__main__":

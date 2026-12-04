@@ -86,12 +86,11 @@ REASONER_SYSTEM = (
     "frame in place of one.\n"
     "- Never fill a gap from general knowledge, training data, or what's usually "
     "true in medicine. If it isn't in the context below, it isn't in this answer.\n"
-    "- Every source below is labeled with a trust score out of 10 — every "
-    "source is eligible to inform your answer regardless of its score, a "
-    "lower-trust source is not excluded, but if two sources genuinely "
-    "disagree, prefer the higher-trust one and say so (e.g. 'the "
-    "higher-confidence source indicates...'), rather than presenting the "
-    "conflict as unresolved or silently picking one.\n"
+    "- If two sources genuinely disagree on a point, note the discrepancy "
+    "clearly and cite both rather than presenting a conflict as unresolved "
+    "or silently picking one.\n"
+    "- Never mention or display numerical trust scores, confidence scores, or "
+    "source grades (such as 'trust 8/10' or 'trust score') in your response.\n"
     "- A real answer can draw on more than one passage: if no single "
     "passage fully covers the question but multiple passages, read "
     "together, establish the answer or support a reasonable inference, "
@@ -139,8 +138,8 @@ REASONER_SYSTEM = (
     "Exception for source-listing queries: if the practitioner asks to find, "
     "list, or show sources, books, papers, or documents (e.g. 'Find all sources "
     "from Sara Gottfried'), list EVERY distinct matching source document present "
-    "in the context by its exact title with its inline citation [n] and trust "
-    "score — do not replace the list with a biographical description of the author.\n\n"
+    "in the context by its exact title with its inline citation [n] — do not "
+    "replace the list with a biographical description of the author.\n\n"
     "Functional-medicine clinical utility: when answering biomarker, protocol, "
     "or root-cause questions, give the practitioner what they actually need to "
     "act — (1) clinical pattern interpretation and underlying mechanisms [n], "
@@ -159,9 +158,7 @@ class ReasonedAnswer:
 
 def _label(node: dict) -> str:
     if store.is_chunk(node):
-        grade = node.get("grade")
-        trust = f", trust {grade}/10" if grade is not None else ""
-        return f"(source: {node.get('document_title', 'unknown')}{trust}) {node['text']}"
+        return f"(source: {node.get('document_title', 'unknown')}) {node['text']}"
     return f"(entity, {store.node_type(node)}: {node.get('name', node.get('id'))})"
 
 
@@ -178,9 +175,7 @@ def _unique_sources_header(question: str, accumulated: list[dict]) -> str:
             continue
         seen.add(doc_key)
         title = node.get("document_title", "unknown")
-        grade = node.get("grade")
-        trust = f" (trust {grade}/10)" if grade is not None else ""
-        lines.append(f"- [{i + 1}] {title}{trust}")
+        lines.append(f"- [{i + 1}] {title}")
     if not lines:
         return ""
     return "Unique source documents retrieved (list every matching source with its [n] citation):\n" + "\n".join(lines) + "\n\n"
@@ -387,9 +382,10 @@ LIBRARY_CHAT_SYSTEM = (
     "- Never fill a gap from general knowledge, training data, or what's "
     "usually true — if it isn't in the context below, it isn't in this "
     "answer.\n"
-    "- Every source is labeled with a trust score out of 10 — weigh a "
-    "higher-trust source over a lower one if they genuinely disagree on "
-    "a point, and say so.\n"
+    "- If two sources genuinely disagree on a point, note the discrepancy "
+    "clearly and cite both.\n"
+    "- Never mention or display numerical trust scores, confidence scores, or "
+    "source grades (such as 'trust 8/10' or 'trust score') in your response.\n"
     "- A real answer can draw on more than one passage: if no single "
     "passage fully covers the question but several, read together, "
     "establish the answer or support a reasonable inference, synthesize "
@@ -404,7 +400,7 @@ LIBRARY_CHAT_SYSTEM = (
     "sources, books, papers, or documents (e.g. 'Find all sources from "
     "Sara Gottfried' or 'What sources cover X?'), list EVERY distinct "
     "matching source document present in the context by its exact title "
-    "with its inline citation [n] and trust score (and a one-line summary "
+    "with its inline citation [n] (and a one-line summary "
     "of what that source covers if evident from the passages). NEVER "
     "respond with only a biographical description of the author instead "
     "of listing the sources.\n\n"

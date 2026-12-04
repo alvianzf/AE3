@@ -64,6 +64,7 @@ PRICING_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.30, 1.20),
     "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": (0.60, 2.40),
     "deepseek-ai/DeepSeek-V4-Pro-0813": (1.32, 3.96),
+    "nvidia/Nemotron-3.5-Super-VL": (0.20, 0.60),
 }
 
 ALERT_THRESHOLDS_PCT = (50, 75, 90)

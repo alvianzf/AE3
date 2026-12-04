@@ -4,7 +4,7 @@ clinical documents (e.g. DUTCH hormone dials and reference-range sliders).
 Tier 1 (free local CPU): `rapidocr_onnxruntime` or `pytesseract` when installed,
     used for sparse printed-text pages without embedded diagrams/charts.
 Tier 2 (Vision-Language Model): Anthropic Claude Vision (when `ANTHROPIC_API_KEY`
-    is configured) or open-weight `Qwen/Qwen2.5-VL-72B-Instruct` via Nebius
+    is configured) or open-weight `nvidia/Nemotron-3.5-Super-VL` via Nebius
     OpenAI-compatible endpoint (when `NEBIUS_API_KEY` is configured), used for
     handwriting, charts, dials, gauges, and complex layouts.
 """
@@ -33,9 +33,10 @@ OCR_SYSTEM = (
     "[no readable text]"
 )
 
-_VISION_VLM_MODEL = "Qwen/Qwen2.5-VL-72B-Instruct"
+_VISION_VLM_MODEL = "nvidia/Nemotron-3.5-Super-VL"
 _client: AnthropicLLMClient | None = None
 _rapid_ocr_engine = None
+_anthropic_exhausted = False
 
 
 def _get_client() -> AnthropicLLMClient:
@@ -84,11 +85,19 @@ def _local_ocr_image(raw: bytes) -> str | None:
 
 def _vision_ocr_image(raw: bytes, media_type: str) -> str:
     """Tier 2: Vision-Language Model OCR (Anthropic Claude Vision or Nebius Qwen2.5-VL)."""
+    global _anthropic_exhausted
     b64 = base64.b64encode(raw).decode("ascii")
-    if cfg.anthropic_api_key:
-        text, _usage = _get_client().chat_vision(OCR_SYSTEM, media_type, b64)
-        text = text.strip()
-        return "" if text == "[no readable text]" else text
+    if cfg.anthropic_api_key and not _anthropic_exhausted:
+        try:
+            text, _usage = _get_client().chat_vision(OCR_SYSTEM, media_type, b64)
+            text = text.strip()
+            return "" if text == "[no readable text]" else text
+        except Exception as exc:
+            if not cfg.nebius_api_key:
+                raise
+            if "credit balance" in str(exc).lower() or "400" in str(exc):
+                _anthropic_exhausted = True
+            logging.warning("Anthropic Vision OCR failed (%s); falling back to Nebius %s", exc, _VISION_VLM_MODEL)
 
     if cfg.nebius_api_key:
         from openai import OpenAI
@@ -107,6 +116,16 @@ def _vision_ocr_image(raw: bytes, media_type: str) -> str:
             max_tokens=4096,
             temperature=0.0,
         )
+        try:
+            u = getattr(resp, "usage", None)
+            in_tok = int(getattr(u, "prompt_tokens", 0) or 0)
+            out_tok = int(getattr(u, "completion_tokens", 0) or 0)
+            if in_tok or out_tok:
+                from .. import nebius_budget, token_tracker
+                nebius_budget.record_cost(_VISION_VLM_MODEL, in_tok, out_tok)
+                token_tracker.record_tokens("reader", in_tok, out_tok, model=_VISION_VLM_MODEL)
+        except Exception as exc:
+            logging.debug("Failed to record Nebius OCR usage: %s", exc)
         text = (resp.choices[0].message.content or "").strip()
         return "" if text == "[no readable text]" else text
 

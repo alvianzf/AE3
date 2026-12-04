@@ -23,7 +23,7 @@ PRACTITIONER_EVAL_CASES = [
         "category": "source_discovery",
         "question": "Find all sources from Sara Gottfried",
         "expect_listing": True,
-        "expected_output": "Every matching source title with inline [n] citation and trust score, never an author bio.",
+        "expected_output": "Every matching source title with inline [n] citation, never an author bio or trust score.",
     },
     {
         "category": "source_discovery_fuzzy",
@@ -119,7 +119,7 @@ class PractitionerRagEvalTests(unittest.TestCase):
         )
         self.assertIn("Ferritin 18 ng/mL", prompt)
         self.assertIn("Functional Thyroid & Iron Manual", prompt)
-        self.assertIn("trust 9/10", prompt)
+        self.assertNotIn("trust 9/10", prompt)
 
     def test_source_discovery_preserves_all_books_and_builds_index_header(self):
         books = [
