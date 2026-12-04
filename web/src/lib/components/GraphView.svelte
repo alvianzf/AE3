@@ -466,6 +466,7 @@
 
 	let animFrame = 0;
 	let plumbobPhase = 0;
+	let dashPhase = 0;
 
 	function draw() {
 		if (!canvasEl) return;
@@ -510,31 +511,38 @@
 
 		for (const bl of sortedBlocks) {
 			const dimmed = activeDistrict !== 'all' && activeDistrict !== bl.key;
-			const p1 = gridToScreen(bl.minX, bl.minY);
-			const p2 = gridToScreen(bl.maxX, bl.minY);
-			const p3 = gridToScreen(bl.maxX, bl.maxY);
-			const p4 = gridToScreen(bl.minX, bl.maxY);
+			const rawCorners = [
+				gridToScreen(bl.minX, bl.minY),
+				gridToScreen(bl.maxX, bl.minY),
+				gridToScreen(bl.maxX, bl.maxY),
+				gridToScreen(bl.minX, bl.maxY)
+			];
+			// Identify screen-space corners regardless of 0/90/180/270° rotation
+			const pTop = rawCorners.reduce((a, c) => (c.y < a.y ? c : a));
+			const pBottom = rawCorners.reduce((a, c) => (c.y > a.y ? c : a));
+			const pLeft = rawCorners.reduce((a, c) => (c.x < a.x ? c : a));
+			const pRight = rawCorners.reduce((a, c) => (c.x > a.x ? c : a));
 
 			ctx.save();
 			ctx.globalAlpha = dimmed ? 0.35 : 1;
 
-			// Raised slab edge (thickness 8px * camZoom)
+			// Raised slab edge (always front-left & front-right in screen space)
 			const slabH = 8 * camZoom;
 			ctx.fillStyle = '#cbd5e1';
 			ctx.beginPath();
-			ctx.moveTo(p4.x, p4.y);
-			ctx.lineTo(p3.x, p3.y);
-			ctx.lineTo(p3.x, p3.y + slabH);
-			ctx.lineTo(p4.x, p4.y + slabH);
+			ctx.moveTo(pLeft.x, pLeft.y);
+			ctx.lineTo(pBottom.x, pBottom.y);
+			ctx.lineTo(pBottom.x, pBottom.y + slabH);
+			ctx.lineTo(pLeft.x, pLeft.y + slabH);
 			ctx.closePath();
 			ctx.fill();
 
 			ctx.fillStyle = '#94a3b8';
 			ctx.beginPath();
-			ctx.moveTo(p3.x, p3.y);
-			ctx.lineTo(p2.x, p2.y);
-			ctx.lineTo(p2.x, p2.y + slabH);
-			ctx.lineTo(p3.x, p3.y + slabH);
+			ctx.moveTo(pBottom.x, pBottom.y);
+			ctx.lineTo(pRight.x, pRight.y);
+			ctx.lineTo(pRight.x, pRight.y + slabH);
+			ctx.lineTo(pBottom.x, pBottom.y + slabH);
 			ctx.closePath();
 			ctx.fill();
 
@@ -543,29 +551,31 @@
 			ctx.strokeStyle = bl.meta.plazaBorder;
 			ctx.lineWidth = Math.max(1, 1.5 * camZoom);
 			ctx.beginPath();
-			ctx.moveTo(p1.x, p1.y);
-			ctx.lineTo(p2.x, p2.y);
-			ctx.lineTo(p3.x, p3.y);
-			ctx.lineTo(p4.x, p4.y);
+			ctx.moveTo(pTop.x, pTop.y);
+			ctx.lineTo(pRight.x, pRight.y);
+			ctx.lineTo(pBottom.x, pBottom.y);
+			ctx.lineTo(pLeft.x, pLeft.y);
 			ctx.closePath();
 			ctx.fill();
 			ctx.stroke();
 
-			// District sign label at front corner
+			// District sign label at front-bottom corner
 			if (camZoom >= 0.45) {
 				ctx.font = `700 ${Math.max(10, Math.round(11 * Math.min(1.15, camZoom)))}px system-ui, sans-serif`;
 				ctx.fillStyle = bl.meta.accent;
 				ctx.textAlign = 'center';
-				ctx.fillText(`${bl.meta.label.toUpperCase()} (${bl.count})`, p3.x, p3.y + slabH + 13 * camZoom);
+				ctx.fillText(`${bl.meta.label.toUpperCase()} (${bl.count})`, pBottom.x, pBottom.y + slabH + 13 * camZoom);
 			}
 			ctx.restore();
 		}
 
-		// 2. Optional ambient highways between top landmarks
+		// 2. Optional animated ambient highways between top landmarks
 		if (showAllHighways) {
 			ctx.save();
-			ctx.strokeStyle = 'rgba(99, 102, 241, 0.14)';
-			ctx.lineWidth = Math.max(1, 1.2 * camZoom);
+			ctx.strokeStyle = 'rgba(99, 102, 241, 0.28)';
+			ctx.lineWidth = Math.max(1, 1.3 * camZoom);
+			ctx.setLineDash([6, 6]);
+			ctx.lineDashOffset = -dashPhase * 0.7;
 			const topIds = new Set(city.buildings.slice(0, 20).map((b) => b.node.id));
 			const drawn = new Set<string>();
 			for (const e of edges) {
@@ -609,10 +619,13 @@
 			else if (focusId && !isSelected && !isHovered && !isNeighbor) alpha = 0.55;
 
 			const fp = b.footprint * 0.5;
-			const pN = gridToScreen(b.gx - fp, b.gy - fp);
-			const pE = gridToScreen(b.gx + fp, b.gy - fp);
-			const pS = gridToScreen(b.gx + fp, b.gy + fp);
-			const pW = gridToScreen(b.gx - fp, b.gy + fp);
+			const center = gridToScreen(b.gx, b.gy);
+			const hw = fp * TILE_W * camZoom;
+			const hh = fp * TILE_H * camZoom;
+			const pN = { x: center.x, y: center.y - hh };
+			const pE = { x: center.x + hw, y: center.y };
+			const pS = { x: center.x, y: center.y + hh };
+			const pW = { x: center.x - hw, y: center.y };
 			const h = b.heightPx * camZoom;
 
 			ctx.save();
@@ -725,13 +738,14 @@
 		}
 		hitPolys = newHits;
 
-		// 4. Draw glowing transit arcs from focused building to its top neighbors
+		// 4. Draw animated glowing transit arcs from focused building to its top neighbors
 		if (focusId) {
 			const srcB = buildingById.get(focusId);
 			const nbrs = (adjacency.get(focusId) ?? []).slice(0, 12);
 			if (srcB) {
 				const sPt = gridToScreen(srcB.gx, srcB.gy);
 				const sy = sPt.y - srcB.heightPx * camZoom;
+				const pulseT = (dashPhase * 0.015) % 1;
 
 				for (const nb of nbrs) {
 					const dstB = buildingById.get(nb.neighborId);
@@ -741,15 +755,36 @@
 
 					const midX = (sPt.x + dPt.x) / 2;
 					const midY = Math.min(sy, dy) - 36 * camZoom;
+					const lw = Math.max(1.5, Math.min(3.5, 1.5 + nb.count * 0.15));
 
 					ctx.save();
-					ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
-					ctx.lineWidth = Math.max(1.5, Math.min(3.5, 1.5 + nb.count * 0.15));
-					ctx.setLineDash([5, 4]);
+					// Soft under-glow
+					ctx.strokeStyle = 'rgba(16, 185, 129, 0.22)';
+					ctx.lineWidth = lw + 2.5;
 					ctx.beginPath();
 					ctx.moveTo(sPt.x, sy);
 					ctx.quadraticCurveTo(midX, midY, dPt.x, dy);
 					ctx.stroke();
+
+					// Animated flowing dashes
+					ctx.strokeStyle = 'rgba(16, 185, 129, 0.92)';
+					ctx.lineWidth = lw;
+					ctx.setLineDash([8, 6]);
+					ctx.lineDashOffset = -dashPhase;
+					ctx.beginPath();
+					ctx.moveTo(sPt.x, sy);
+					ctx.quadraticCurveTo(midX, midY, dPt.x, dy);
+					ctx.stroke();
+
+					// Travelling energy pulse along the quadratic Bezier curve
+					const omt = 1 - pulseT;
+					const px = omt * omt * sPt.x + 2 * omt * pulseT * midX + pulseT * pulseT * dPt.x;
+					const py = omt * omt * sy + 2 * omt * pulseT * midY + pulseT * pulseT * dy;
+					ctx.setLineDash([]);
+					ctx.fillStyle = '#34d399';
+					ctx.beginPath();
+					ctx.arc(px, py, Math.max(2.5, 3.2 * camZoom), 0, Math.PI * 2);
+					ctx.fill();
 					ctx.restore();
 				}
 			}
@@ -796,8 +831,9 @@
 
 	function tick() {
 		plumbobPhase += 0.06;
+		dashPhase = (dashPhase + 0.55) % 1000;
 		draw();
-		if (selectedId) {
+		if (selectedId || hoveredId || showAllHighways) {
 			animFrame = requestAnimationFrame(tick);
 		} else {
 			animFrame = 0;
@@ -819,7 +855,7 @@
 		void width;
 		void height;
 		draw();
-		if (selectedId && !animFrame) {
+		if ((selectedId || hoveredId || showAllHighways) && !animFrame) {
 			animFrame = requestAnimationFrame(tick);
 		}
 	});
