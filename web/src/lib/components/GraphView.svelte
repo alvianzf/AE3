@@ -1,11 +1,6 @@
 <script lang="ts">
-	// specs/v8 §7.4 & v15 graph refinement — Canvas-based concept graph viewer
-	// with connected component separation, context map (interactive minimap & HUD),
-	// closest-connected-node highlighting, and uncluttered multi-graph spacing.
-	import { forceSimulation, forceLink, forceManyBody, forceCollide, forceX, forceY } from 'd3-force';
-	import { zoom, zoomIdentity, type D3ZoomEvent } from 'd3-zoom';
-	import { select } from 'd3-selection';
-	import 'd3-transition';
+	import { onMount } from 'svelte';
+	import { get } from '$lib/api';
 	import Icon from './Icon.svelte';
 
 	export interface GraphNode {
@@ -20,27 +15,159 @@
 		[key: string]: any;
 	}
 
-	/**
-	 * Computes dynamic node radius based on the volume of data the concept holds.
-	 * Default node size is 2.4px (reduced by 60% from the previous default of 6.0px).
-	 * The more data it holds (mentions in text, relationships, documents), the larger it is;
-	 * vice versa, concepts holding less data scale smoothly down to the 2.4px default.
-	 */
-	export function calcNodeRadius(node: { size?: number; mentions?: number; degree?: number; documents?: number; dataScore?: number }): number {
-		if (typeof node.size === 'number' && !isNaN(node.size)) {
-			return node.size;
-		}
-		const mentions = Number(node.mentions ?? 0);
-		const degree = Number(node.degree ?? 0);
-		const documents = Number(node.documents ?? 0);
-		const score = Number(node.dataScore ?? (mentions + degree + documents));
-		// Default radius = 2.4px (60% smaller than 6.0px baseline)
-		return 2.4 + Math.min(28, Math.pow(Math.max(0, score - 1), 0.55) * 1.6);
-	}
 	export interface GraphEdge {
 		source: string;
 		target: string;
 		label?: string;
+	}
+
+	export function calcNodeRadius(node: {
+		size?: number;
+		mentions?: number;
+		degree?: number;
+		documents?: number;
+		dataScore?: number;
+	}): number {
+		if (typeof node.size === 'number' && !isNaN(node.size)) return node.size;
+		const mentions = Number(node.mentions ?? 0);
+		const degree = Number(node.degree ?? 0);
+		const documents = Number(node.documents ?? 0);
+		const score = Number(node.dataScore ?? mentions + degree + documents);
+		return 2.4 + Math.min(28, Math.pow(Math.max(0, score - 1), 0.55) * 1.6);
+	}
+
+	interface DistrictMeta {
+		key: string;
+		label: string;
+		top: string;
+		left: string;
+		right: string;
+		roofRim: string;
+		plaza: string;
+		plazaBorder: string;
+		accent: string;
+	}
+
+	const DISTRICTS: Record<string, DistrictMeta> = {
+		hormone: {
+			key: 'hormone',
+			label: 'Hormones & Labs',
+			top: '#818cf8',
+			left: '#4338ca',
+			right: '#6366f1',
+			roofRim: '#c7d2fe',
+			plaza: '#eef2ff',
+			plazaBorder: '#c7d2fe',
+			accent: '#4f46e5'
+		},
+		condition: {
+			key: 'condition',
+			label: 'Conditions',
+			top: '#fb7185',
+			left: '#be123c',
+			right: '#e11d48',
+			roofRim: '#fecdd3',
+			plaza: '#fff1f2',
+			plazaBorder: '#fecdd3',
+			accent: '#e11d48'
+		},
+		symptom: {
+			key: 'symptom',
+			label: 'Symptoms',
+			top: '#fbbf24',
+			left: '#b45309',
+			right: '#d97706',
+			roofRim: '#fde68a',
+			plaza: '#fffbeb',
+			plazaBorder: '#fde68a',
+			accent: '#d97706'
+		},
+		intervention: {
+			key: 'intervention',
+			label: 'Therapeutics',
+			top: '#34d399',
+			left: '#047857',
+			right: '#059669',
+			roofRim: '#a7f3d0',
+			plaza: '#ecfdf5',
+			plazaBorder: '#a7f3d0',
+			accent: '#059669'
+		},
+		physiology: {
+			key: 'physiology',
+			label: 'Physiology & Sites',
+			top: '#38bdf8',
+			left: '#0369a1',
+			right: '#0284c7',
+			roofRim: '#bae6fd',
+			plaza: '#f0f9ff',
+			plazaBorder: '#bae6fd',
+			accent: '#0284c7'
+		},
+		other: {
+			key: 'other',
+			label: 'Clinical Concepts',
+			top: '#94a3b8',
+			left: '#475569',
+			right: '#64748b',
+			roofRim: '#cbd5e1',
+			plaza: '#f8fafc',
+			plazaBorder: '#cbd5e1',
+			accent: '#475569'
+		}
+	};
+
+	const DISTRICT_ORDER = ['hormone', 'condition', 'symptom', 'intervention', 'physiology', 'other'];
+
+	function classifyDistrict(group?: string): string {
+		const g = (group ?? '').toLowerCase();
+		if (g.includes('hormone') || g.includes('chemical') || g.includes('substance') || g.includes('biomarker')) {
+			return 'hormone';
+		}
+		if (g.includes('condition')) return 'condition';
+		if (g.includes('symptom')) return 'symptom';
+		if (
+			g.includes('medication') ||
+			g.includes('supplement') ||
+			g.includes('herbal') ||
+			g.includes('lifestyle') ||
+			g.includes('procedure') ||
+			g.includes('therapy')
+		) {
+			return 'intervention';
+		}
+		if (g.includes('physio') || g.includes('anatom') || g.includes('outcome')) {
+			return 'physiology';
+		}
+		return 'other';
+	}
+
+	interface CityBuilding {
+		node: GraphNode;
+		district: string;
+		gx: number;
+		gy: number;
+		heightPx: number;
+		floors: number;
+		footprint: number; // 0.56..0.78 of tile
+	}
+
+	interface DistrictBlock {
+		key: string;
+		meta: DistrictMeta;
+		minX: number;
+		maxX: number;
+		minY: number;
+		maxY: number;
+		count: number;
+	}
+
+	interface RelatedDoc {
+		id: string;
+		title: string;
+		grade: number;
+		folder_path: string;
+		mentions: number;
 	}
 
 	let {
@@ -53,1458 +180,1158 @@
 		onNodeClick?: (node: GraphNode) => void;
 	} = $props();
 
-	let canvasEl = $state<HTMLCanvasElement>();
-	let minimapCanvasEl = $state<HTMLCanvasElement>();
 	let wrapEl = $state<HTMLDivElement>();
-	let width = $state(800);
-	let height = $state(560);
-	let dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-	let transform = zoomIdentity;
+	let canvasEl = $state<HTMLCanvasElement>();
+	let width = $state(920);
+	let height = $state(600);
+	let dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
+	// Camera state (pan in screen px relative to canvas center, zoom scale, 90-deg rotation)
+	let camX = $state(0);
+	let camY = $state(0);
+	let camZoom = $state(1.0);
+	let rotation = $state<0 | 1 | 2 | 3>(0);
+
+	// UI state
 	let hoveredId = $state<string | null>(null);
-	let selectedNodeId = $state<string | null>(null);
-	let searchFilter = $state('');
-	let searchFocused = $state(false);
-	let minimapOpen = $state(true);
-	let clusterCount = $state(0);
+	let selectedId = $state<string | null>(null);
+	let searchQuery = $state('');
+	let activeDistrict = $state<string>('all');
+	let showAllHighways = $state(false);
 
-	const minimapWidth = 170;
-	const minimapHeight = 115;
+	// Related documents cache & state
+	let docsCache = new Map<string, RelatedDoc[]>();
+	let relatedDocs = $state<RelatedDoc[]>([]);
+	let docsLoading = $state(false);
+	let docsError = $state('');
 
-	type SimNode = GraphNode & {
-		x?: number;
-		y?: number;
-		vx?: number;
-		vy?: number;
-		fx?: number | null;
-		fy?: number | null;
-		componentId?: number;
-		targetX?: number;
-		targetY?: number;
-		_isNeighbor?: boolean;
-	};
+	// Isometric tile geometry
+	const TILE_W = 68;
+	const TILE_H = 34;
 
-	let simNodes: SimNode[] = [];
-	let simEdges: any[] = [];
-
-	interface Component {
-		id: number;
-		nodeIds: Set<string>;
-		nodes: SimNode[];
-		cx: number;
-		cy: number;
-		radius: number;
-	}
-	let components: Component[] = [];
-
-	const activeId = $derived(hoveredId ?? selectedNodeId ?? null);
-	const activeNode = $derived(activeId ? nodes.find((n) => n.id === activeId) ?? null : null);
-
-	// Closest connected neighbors (1-hop)
-	const activeNeighborhood = $derived.by(() => {
-		if (!activeId) {
-			return {
-				closestNodeIds: new Set<string>(),
-				neighbors: [] as Array<{ node: GraphNode; rel: string; isSource: boolean }>,
-				connectedEdgeKeys: new Set<string>()
-			};
+	// Build city layout whenever nodes change
+	const city = $derived.by(() => {
+		const grouped = new Map<string, GraphNode[]>();
+		for (const k of DISTRICT_ORDER) grouped.set(k, []);
+		for (const n of nodes) {
+			const d = classifyDistrict(n.group);
+			grouped.get(d)!.push(n);
 		}
-		const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-		const closestNodeIds = new Set<string>([activeId]);
-		const neighbors: Array<{ node: GraphNode; rel: string; isSource: boolean }> = [];
-		const connectedEdgeKeys = new Set<string>();
+		for (const list of grouped.values()) {
+			list.sort((a, b) => (b.dataScore ?? 0) - (a.dataScore ?? 0));
+		}
+
+		const nonEmpty = DISTRICT_ORDER.filter((k) => (grouped.get(k)?.length ?? 0) > 0);
+		const colsPerDistrict = new Map<string, { cols: number; rows: number }>();
+		for (const k of nonEmpty) {
+			const cnt = grouped.get(k)!.length;
+			const cols = Math.max(2, Math.ceil(Math.sqrt(cnt * 1.25)));
+			const rows = Math.max(2, Math.ceil(cnt / cols));
+			colsPerDistrict.set(k, { cols, rows });
+		}
+
+		// Arrange districts in a 3-column urban grid with 2-tile avenues between blocks
+		const blocks: DistrictBlock[] = [];
+		const buildings: CityBuilding[] = [];
+		const GAP = 2.2;
+		const gridCols = nonEmpty.length <= 2 ? nonEmpty.length : 3;
+
+		let rowY = 0;
+		for (let i = 0; i < nonEmpty.length; i += gridCols) {
+			const rowKeys = nonEmpty.slice(i, i + gridCols);
+			let maxRowH = 0;
+			let curX = 0;
+			for (const k of rowKeys) {
+				const dim = colsPerDistrict.get(k)!;
+				maxRowH = Math.max(maxRowH, dim.rows);
+				const list = grouped.get(k)!;
+
+				// Place highest-scoring buildings toward the center of the block
+				const centerR = (dim.rows - 1) / 2;
+				const centerC = (dim.cols - 1) / 2;
+				const slots: Array<{ r: number; c: number; dist: number }> = [];
+				for (let r = 0; r < dim.rows; r++) {
+					for (let c = 0; c < dim.cols; c++) {
+						slots.push({ r, c, dist: Math.hypot(r - centerR, c - centerC) });
+					}
+				}
+				slots.sort((a, b) => a.dist - b.dist);
+
+				const maxScore = Math.max(1, ...list.map((n) => Number(n.dataScore ?? 1)));
+				list.forEach((n, idx) => {
+					const slot = slots[idx];
+					const scoreRatio = Math.pow(Math.max(0.05, Number(n.dataScore ?? 1) / maxScore), 0.52);
+					const heightPx = Math.round(18 + scoreRatio * 108);
+					const floors = Math.max(1, Math.round(heightPx / 12));
+					const footprint = 0.56 + scoreRatio * 0.2;
+					buildings.push({
+						node: n,
+						district: k,
+						gx: curX + slot.c,
+						gy: rowY + slot.r,
+						heightPx,
+						floors,
+						footprint
+					});
+				});
+
+				blocks.push({
+					key: k,
+					meta: DISTRICTS[k],
+					minX: curX - 0.65,
+					maxX: curX + dim.cols - 0.35,
+					minY: rowY - 0.65,
+					maxY: rowY + dim.rows - 0.35,
+					count: list.length
+				});
+				curX += dim.cols + GAP;
+			}
+			rowY += maxRowH + GAP;
+		}
+
+		// Compute city center in grid coordinates for clean 90-degree rotation
+		let minX = Infinity,
+			maxX = -Infinity,
+			minY = Infinity,
+			maxY = -Infinity;
+		for (const b of blocks) {
+			minX = Math.min(minX, b.minX);
+			maxX = Math.max(maxX, b.maxX);
+			minY = Math.min(minY, b.minY);
+			maxY = Math.max(maxY, b.maxY);
+		}
+		const cx = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
+		const cy = Number.isFinite(minY) ? (minY + maxY) / 2 : 0;
+
+		return { buildings, blocks, cx, cy };
+	});
+
+	const buildingById = $derived.by(() => {
+		const m = new Map<string, CityBuilding>();
+		for (const b of city.buildings) m.set(b.node.id, b);
+		return m;
+	});
+
+	// Aggregate edges per node pair so 6,005 multi-edges become clean unique neighbor links
+	const adjacency = $derived.by(() => {
+		const map = new Map<string, Array<{ neighborId: string; rels: string[]; count: number }>>();
+		const pairMap = new Map<string, Map<string, Set<string>>>();
+		const counts = new Map<string, Map<string, number>>();
 
 		for (const e of edges) {
-			if (e.source === activeId) {
-				closestNodeIds.add(e.target);
-				connectedEdgeKeys.add(`${e.source}->${e.target}`);
-				const targetNode = nodeMap.get(e.target);
-				if (targetNode) neighbors.push({ node: targetNode, rel: e.label || 'CONNECTED_TO', isSource: true });
-			} else if (e.target === activeId) {
-				closestNodeIds.add(e.source);
-				connectedEdgeKeys.add(`${e.source}->${e.target}`);
-				const sourceNode = nodeMap.get(e.source);
-				if (sourceNode) neighbors.push({ node: sourceNode, rel: e.label || 'CONNECTED_TO', isSource: false });
+			if (!buildingById.has(e.source) || !buildingById.has(e.target) || e.source === e.target) continue;
+			const rel = e.label || 'RELATED';
+			for (const [a, b] of [
+				[e.source, e.target],
+				[e.target, e.source]
+			]) {
+				if (!pairMap.has(a)) pairMap.set(a, new Map());
+				if (!counts.has(a)) counts.set(a, new Map());
+				const pm = pairMap.get(a)!;
+				const cm = counts.get(a)!;
+				if (!pm.has(b)) pm.set(b, new Set());
+				pm.get(b)!.add(rel);
+				cm.set(b, (cm.get(b) ?? 0) + 1);
 			}
 		}
 
-		neighbors.sort((a, b) => a.node.label.localeCompare(b.node.label));
-		return { closestNodeIds, neighbors, connectedEdgeKeys };
-	});
-
-	const labelsAlwaysOn = $derived(nodes.length <= 25);
-
-	const COLORS: Record<string, string> = {
-		folder: '#9c3f5a',
-		document: '#221f1b',
-		Biomarker: '#27ae60',
-		Condition: '#c0392b',
-		Intervention: '#2980b9',
-		Pathway: '#8e44ad',
-		Nutrient: '#d68910',
-		Symptom: '#e67e22',
-		Organ: '#16a085',
-		Mechanism: '#2c3e50'
-	};
-	const PALETTE = [
-		'#c0392b', '#2980b9', '#27ae60', '#8e44ad', '#d68910',
-		'#16a085', '#2c3e50', '#e67e22', '#2471a3', '#935116'
-	];
-	const paletteColors = $derived.by(() => {
-		const groups = [...new Set(nodes.map((n) => n.group).filter((g): g is string => !!g && !(g in COLORS)))].sort();
-		return new Map(groups.map((g, i) => [g, PALETTE[i % PALETTE.length]]));
-	});
-	function colorFor(group?: string): string {
-		if (!group) return '#7d766c';
-		return COLORS[group] ?? paletteColors.get(group) ?? '#7d766c';
-	}
-
-	let simulation: ReturnType<typeof forceSimulation> | null = null;
-	let zoomBehavior: ReturnType<typeof zoom<HTMLCanvasElement, unknown>> | null = null;
-	let rafQueued = false;
-
-	function scheduleDraw() {
-		if (rafQueued) return;
-		rafQueued = true;
-		requestAnimationFrame(() => {
-			rafQueued = false;
-			draw();
-			drawMinimap();
-		});
-	}
-
-	function getGraphBounds() {
-		if (!simNodes.length) return { minX: 0, maxX: width, minY: 0, maxY: height, w: width, h: height };
-		let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-		for (const n of simNodes) {
-			if (n.x == null || n.y == null || isNaN(n.x) || isNaN(n.y)) continue;
-			if (n.x < minX) minX = n.x;
-			if (n.x > maxX) maxX = n.x;
-			if (n.y < minY) minY = n.y;
-			if (n.y > maxY) maxY = n.y;
+		for (const [a, pm] of pairMap.entries()) {
+			const cm = counts.get(a)!;
+			const arr = Array.from(pm.entries()).map(([neighborId, relSet]) => ({
+				neighborId,
+				rels: Array.from(relSet),
+				count: cm.get(neighborId) ?? 1
+			}));
+			arr.sort((x, y) => y.count - x.count);
+			map.set(a, arr);
 		}
-		if (minX === Infinity) return { minX: 0, maxX: width, minY: 0, maxY: height, w: width, h: height };
-		const pad = 140;
-		minX -= pad; maxX += pad; minY -= pad; maxY += pad;
-		const w = Math.max(10, maxX - minX);
-		const h = Math.max(10, maxY - minY);
-		return { minX, maxX, minY, maxY, w, h };
+		return map;
+	});
+
+	const focusId = $derived(hoveredId ?? selectedId);
+	const selectedBuilding = $derived(selectedId ? buildingById.get(selectedId) ?? null : null);
+	const hoveredBuilding = $derived(hoveredId ? buildingById.get(hoveredId) ?? null : null);
+
+	const focusNeighbors = $derived.by(() => {
+		if (!focusId) return new Set<string>();
+		const list = adjacency.get(focusId) ?? [];
+		return new Set(list.slice(0, 14).map((x) => x.neighborId));
+	});
+
+	const searchMatches = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return [];
+		return city.buildings
+			.filter((b) => b.node.label.toLowerCase().includes(q))
+			.slice(0, 8);
+	});
+
+	function rotateGrid(gx: number, gy: number): { rx: number; ry: number } {
+		const dx = gx - city.cx;
+		const dy = gy - city.cy;
+		if (rotation === 1) return { rx: -dy, ry: dx };
+		if (rotation === 2) return { rx: -dx, ry: -dy };
+		if (rotation === 3) return { rx: dy, ry: -dx };
+		return { rx: dx, ry: dy };
 	}
+
+	function gridToScreen(gx: number, gy: number): { x: number; y: number; depth: number } {
+		const { rx, ry } = rotateGrid(gx, gy);
+		const isoX = (rx - ry) * (TILE_W / 2);
+		const isoY = (rx + ry) * (TILE_H / 2);
+		return {
+			x: width / 2 + camX + isoX * camZoom,
+			y: height / 2 + camY + isoY * camZoom,
+			depth: rx + ry
+		};
+	}
+
+	function fitCity() {
+		if (!city.blocks.length) return;
+		let minSX = Infinity,
+			maxSX = -Infinity,
+			minSY = Infinity,
+			maxSY = -Infinity;
+		for (const bl of city.blocks) {
+			for (const [gx, gy] of [
+				[bl.minX, bl.minY],
+				[bl.maxX, bl.minY],
+				[bl.maxX, bl.maxY],
+				[bl.minX, bl.maxY]
+			]) {
+				const { rx, ry } = rotateGrid(gx, gy);
+				const ix = (rx - ry) * (TILE_W / 2);
+				const iy = (rx + ry) * (TILE_H / 2);
+				minSX = Math.min(minSX, ix);
+				maxSX = Math.max(maxSX, ix);
+				minSY = Math.min(minSY, iy);
+				maxSY = Math.max(maxSY, iy);
+			}
+		}
+		const spanX = Math.max(120, maxSX - minSX + 140);
+		const spanY = Math.max(120, maxSY - minSY + 180);
+		const availW = selectedBuilding ? Math.max(320, width - 350) : width;
+		const scale = Math.min(1.4, Math.max(0.42, Math.min(availW / spanX, height / spanY) * 0.9));
+		camZoom = scale;
+		camX = selectedBuilding ? -155 : 0;
+		camY = 24;
+	}
+
+	function flyToBuilding(b: CityBuilding) {
+		selectedId = b.node.id;
+		const { rx, ry } = rotateGrid(b.gx, b.gy);
+		const ix = (rx - ry) * (TILE_W / 2);
+		const iy = (rx + ry) * (TILE_H / 2);
+		const targetZoom = Math.max(camZoom, 1.05);
+		camZoom = targetZoom;
+		camX = -ix * targetZoom - 140;
+		camY = -iy * targetZoom + (b.heightPx * targetZoom) * 0.25;
+		loadRelatedDocs(b.node.id);
+		onNodeClick?.(b.node);
+	}
+
+	async function loadRelatedDocs(entityId: string) {
+		if (docsCache.has(entityId)) {
+			relatedDocs = docsCache.get(entityId)!;
+			docsError = '';
+			return;
+		}
+		docsLoading = true;
+		docsError = '';
+		relatedDocs = [];
+		try {
+			const res = await get(fetch, `/graph/concepts/${encodeURIComponent(entityId)}/documents`);
+			const docs = (res?.documents ?? []) as RelatedDoc[];
+			docsCache.set(entityId, docs);
+			if (selectedId === entityId) {
+				relatedDocs = docs;
+			}
+		} catch (err: any) {
+			if (selectedId === entityId) {
+				docsError = err?.message ?? 'Failed to load related documents';
+			}
+		} finally {
+			if (selectedId === entityId) {
+				docsLoading = false;
+			}
+		}
+	}
+
+	// Hit-test buildings in reverse painter's order (front-to-back)
+	let hitPolys: Array<{ id: string; minX: number; maxX: number; minY: number; maxY: number }> = [];
+
+	let animFrame = 0;
+	let plumbobPhase = 0;
 
 	function draw() {
-		const ctx = canvasEl?.getContext('2d');
+		if (!canvasEl) return;
+		const ctx = canvasEl.getContext('2d');
 		if (!ctx) return;
+
 		ctx.save();
-		ctx.clearRect(0, 0, width * dpr, height * dpr);
 		ctx.scale(dpr, dpr);
-		ctx.translate(transform.x, transform.y);
-		ctx.scale(transform.k, transform.k);
 
-		const isFocusActive = !!activeNode;
-		const { closestNodeIds, connectedEdgeKeys } = activeNeighborhood;
+		// Sims-inspired crisp daylight sky/ground backdrop
+		const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+		bgGrad.addColorStop(0, '#e8f0f8');
+		bgGrad.addColorStop(1, '#dce7f2');
+		ctx.fillStyle = bgGrad;
+		ctx.fillRect(0, 0, width, height);
 
-		// ── 1. EDGES ──
-		if (!isFocusActive) {
-			ctx.strokeStyle = 'rgba(125, 118, 108, .40)';
-			ctx.lineWidth = 1.2 / transform.k;
+		// Subtle isometric grass/city-base grid
+		ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+		ctx.lineWidth = 1;
+		for (let g = -18; g <= 18; g++) {
+			const a = gridToScreen(city.cx + g, city.cy - 18);
+			const b = gridToScreen(city.cx + g, city.cy + 18);
 			ctx.beginPath();
-			for (const e of simEdges) {
-				const s = e.source as SimNode, t = e.target as SimNode;
-				if (s.x == null || t.x == null || s.y == null || t.y == null) continue;
-				ctx.moveTo(s.x, s.y);
-				ctx.lineTo(t.x, t.y);
-			}
-			ctx.stroke();
-		} else {
-			// Ghosted unselected edges
-			ctx.strokeStyle = 'rgba(125, 118, 108, .07)';
-			ctx.lineWidth = 0.8 / transform.k;
-			ctx.beginPath();
-			for (const e of simEdges) {
-				const s = e.source as SimNode, t = e.target as SimNode;
-				if (s.x == null || t.x == null || s.y == null || t.y == null) continue;
-				const key = `${s.id}->${t.id}`;
-				if (connectedEdgeKeys.has(key)) continue;
-				ctx.moveTo(s.x, s.y);
-				ctx.lineTo(t.x, t.y);
-			}
+			ctx.moveTo(a.x, a.y);
+			ctx.lineTo(b.x, b.y);
 			ctx.stroke();
 
-			// Highlighted connected edges (connecting activeNode to closest nodes)
-			ctx.strokeStyle = '#9c3f5a';
-			ctx.lineWidth = 2.6 / transform.k;
+			const c = gridToScreen(city.cx - 18, city.cy + g);
+			const d = gridToScreen(city.cx + 18, city.cy + g);
 			ctx.beginPath();
-			const activeEdgesToDraw: any[] = [];
-			for (const e of simEdges) {
-				const s = e.source as SimNode, t = e.target as SimNode;
-				if (s.x == null || t.x == null || s.y == null || t.y == null) continue;
-				const key = `${s.id}->${t.id}`;
-				if (connectedEdgeKeys.has(key)) {
-					ctx.moveTo(s.x, s.y);
-					ctx.lineTo(t.x, t.y);
-					activeEdgesToDraw.push(e);
-				}
-			}
+			ctx.moveTo(c.x, c.y);
+			ctx.lineTo(d.x, d.y);
 			ctx.stroke();
-
-			// Edge relationship label tags
-			if (isFocusActive || transform.k > 0.45) {
-				ctx.save();
-				ctx.font = `600 ${9 / transform.k}px ui-sans-serif, system-ui, sans-serif`;
-				ctx.textAlign = 'center';
-				ctx.textBaseline = 'middle';
-				for (const e of activeEdgesToDraw) {
-					const s = e.source as SimNode, t = e.target as SimNode;
-					if (s.x == null || t.x == null || s.y == null || t.y == null || !e.label) continue;
-					const mx = (s.x + t.x) / 2;
-					const my = (s.y + t.y) / 2;
-					const txt = e.label;
-					const textW = ctx.measureText(txt).width + 8 / transform.k;
-					const textH = 13 / transform.k;
-					ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-					ctx.fillRect(mx - textW / 2, my - textH / 2, textW, textH);
-					ctx.strokeStyle = '#9c3f5a';
-					ctx.lineWidth = 0.9 / transform.k;
-					ctx.strokeRect(mx - textW / 2, my - textH / 2, textW, textH);
-					ctx.fillStyle = '#9c3f5a';
-					ctx.fillText(txt, mx, my);
-				}
-				ctx.restore();
-			}
 		}
 
-		// ── 2. NODES ──
-		const showAllLabels = labelsAlwaysOn || transform.k > 1.5;
+		// 1. Draw District Plazas (ground blocks)
+		const sortedBlocks = [...city.blocks].sort((a, b) => {
+			const da = gridToScreen((a.minX + a.maxX) / 2, (a.minY + a.maxY) / 2).depth;
+			const db = gridToScreen((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2).depth;
+			return da - db;
+		});
 
-		for (const n of simNodes) {
-			if (n.x == null || n.y == null) continue;
-			const r = n.size ?? 2.4;
-			const isSelf = activeNode?.id === n.id;
-			const isClosest = closestNodeIds.has(n.id);
+		for (const bl of sortedBlocks) {
+			const dimmed = activeDistrict !== 'all' && activeDistrict !== bl.key;
+			const p1 = gridToScreen(bl.minX, bl.minY);
+			const p2 = gridToScreen(bl.maxX, bl.minY);
+			const p3 = gridToScreen(bl.maxX, bl.maxY);
+			const p4 = gridToScreen(bl.minX, bl.maxY);
 
 			ctx.save();
-			if (isFocusActive) {
-				ctx.globalAlpha = isClosest ? 1.0 : 0.14;
-			} else {
-				ctx.globalAlpha = 1.0;
-			}
+			ctx.globalAlpha = dimmed ? 0.35 : 1;
 
-			// Node circle (scaled dynamically by volume of data held)
+			// Raised slab edge (thickness 8px * camZoom)
+			const slabH = 8 * camZoom;
+			ctx.fillStyle = '#cbd5e1';
 			ctx.beginPath();
-			ctx.arc(n.x, n.y, isSelf ? r + 3 : r, 0, Math.PI * 2);
-			ctx.fillStyle = colorFor(n.group);
+			ctx.moveTo(p4.x, p4.y);
+			ctx.lineTo(p3.x, p3.y);
+			ctx.lineTo(p3.x, p3.y + slabH);
+			ctx.lineTo(p4.x, p4.y + slabH);
+			ctx.closePath();
 			ctx.fill();
 
-			// Highlight halo / stroke
-			if (isSelf) {
-				ctx.lineWidth = Math.max(1.8, Math.min(3.5, r * 0.7)) / transform.k;
-				ctx.strokeStyle = '#9c3f5a';
-				ctx.stroke();
+			ctx.fillStyle = '#94a3b8';
+			ctx.beginPath();
+			ctx.moveTo(p3.x, p3.y);
+			ctx.lineTo(p2.x, p2.y);
+			ctx.lineTo(p2.x, p2.y + slabH);
+			ctx.lineTo(p3.x, p3.y + slabH);
+			ctx.closePath();
+			ctx.fill();
 
-				// Outer pulse ring
-				ctx.beginPath();
-				ctx.arc(n.x, n.y, r + 6, 0, Math.PI * 2);
-				ctx.lineWidth = 1.5 / transform.k;
-				ctx.strokeStyle = 'rgba(156, 63, 90, 0.5)';
-				ctx.stroke();
-			} else if (isClosest) {
-				ctx.lineWidth = Math.max(1.2, Math.min(2.4, r * 0.6)) / transform.k;
-				ctx.strokeStyle = '#9c3f5a';
-				ctx.stroke();
-			}
+			// Top plaza surface
+			ctx.fillStyle = bl.meta.plaza;
+			ctx.strokeStyle = bl.meta.plazaBorder;
+			ctx.lineWidth = Math.max(1, 1.5 * camZoom);
+			ctx.beginPath();
+			ctx.moveTo(p1.x, p1.y);
+			ctx.lineTo(p2.x, p2.y);
+			ctx.lineTo(p3.x, p3.y);
+			ctx.lineTo(p4.x, p4.y);
+			ctx.closePath();
+			ctx.fill();
+			ctx.stroke();
 
-			// Label rendering
-			const shouldShowLabel = isSelf || isClosest || showAllLabels;
-			if (shouldShowLabel && (!isFocusActive || isClosest)) {
-				const fontSize = (isSelf ? 11 : 9.5) / transform.k;
-				ctx.font = `${isSelf ? 'bold' : '500'} ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
+			// District sign label at front corner
+			if (camZoom >= 0.45) {
+				ctx.font = `700 ${Math.max(10, Math.round(11 * Math.min(1.15, camZoom)))}px system-ui, sans-serif`;
+				ctx.fillStyle = bl.meta.accent;
 				ctx.textAlign = 'center';
-
-				const textY = n.y - (isSelf ? r + 6 : r + 3.5);
-
-				// Crisp white outline backdrop
-				ctx.lineWidth = (isSelf ? 3.5 : 2.8) / transform.k;
-				ctx.strokeStyle = '#ffffff';
-				ctx.lineJoin = 'round';
-				ctx.strokeText(n.label, n.x, textY);
-
-				// Ink text
-				ctx.fillStyle = isSelf ? '#7d2f47' : isClosest ? '#221f1b' : '#4a453e';
-				ctx.fillText(n.label, n.x, textY);
+				ctx.fillText(`${bl.meta.label.toUpperCase()} (${bl.count})`, p3.x, p3.y + slabH + 13 * camZoom);
 			}
-
 			ctx.restore();
 		}
 
-		ctx.restore();
-	}
-
-	function drawMinimap() {
-		if (!minimapCanvasEl || !simNodes.length || !minimapOpen) return;
-		const ctx = minimapCanvasEl.getContext('2d');
-		if (!ctx) return;
-		ctx.save();
-		ctx.clearRect(0, 0, minimapWidth * dpr, minimapHeight * dpr);
-		ctx.scale(dpr, dpr);
-
-		const bounds = getGraphBounds();
-		const pad = 12;
-		const availW = minimapWidth - pad * 2;
-		const availH = minimapHeight - pad * 2;
-		const scale = Math.min(availW / bounds.w, availH / bounds.h);
-		const offsetX = pad + (availW - bounds.w * scale) / 2 - bounds.minX * scale;
-		const offsetY = pad + (availH - bounds.h * scale) / 2 - bounds.minY * scale;
-
-		// Minimap edges
-		ctx.strokeStyle = 'rgba(125, 118, 108, .22)';
-		ctx.lineWidth = 0.7;
-		ctx.beginPath();
-		for (const e of simEdges) {
-			const s = e.source as SimNode, t = e.target as SimNode;
-			if (s.x == null || t.x == null || s.y == null || t.y == null) continue;
-			ctx.moveTo(s.x * scale + offsetX, s.y * scale + offsetY);
-			ctx.lineTo(t.x * scale + offsetX, t.y * scale + offsetY);
+		// 2. Optional ambient highways between top landmarks
+		if (showAllHighways) {
+			ctx.save();
+			ctx.strokeStyle = 'rgba(99, 102, 241, 0.14)';
+			ctx.lineWidth = Math.max(1, 1.2 * camZoom);
+			const topIds = new Set(city.buildings.slice(0, 20).map((b) => b.node.id));
+			const drawn = new Set<string>();
+			for (const e of edges) {
+				if (!topIds.has(e.source) || !topIds.has(e.target)) continue;
+				const k = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
+				if (drawn.has(k)) continue;
+				drawn.add(k);
+				const ba = buildingById.get(e.source);
+				const bb = buildingById.get(e.target);
+				if (!ba || !bb) continue;
+				const sa = gridToScreen(ba.gx, ba.gy);
+				const sb = gridToScreen(bb.gx, bb.gy);
+				ctx.beginPath();
+				ctx.moveTo(sa.x, sa.y);
+				ctx.lineTo(sb.x, sb.y);
+				ctx.stroke();
+			}
+			ctx.restore();
 		}
-		ctx.stroke();
 
-		// Highlighted edges on minimap
-		const { closestNodeIds, connectedEdgeKeys } = activeNeighborhood;
-		if (activeNode && connectedEdgeKeys.size) {
-			ctx.strokeStyle = '#9c3f5a';
-			ctx.lineWidth = 1.3;
+		// 3. Draw Buildings back-to-front (Painter's algorithm)
+		const sortedBuildings = [...city.buildings].sort((a, b) => {
+			const da = gridToScreen(a.gx, a.gy).depth;
+			const db = gridToScreen(b.gx, b.gy).depth;
+			return da - db;
+		});
+
+		const q = searchQuery.trim().toLowerCase();
+		const newHits: typeof hitPolys = [];
+
+		for (const b of sortedBuildings) {
+			const meta = DISTRICTS[b.district];
+			const isSelected = selectedId === b.node.id;
+			const isHovered = hoveredId === b.node.id;
+			const isNeighbor = focusId ? focusNeighbors.has(b.node.id) : false;
+			const matchesSearch = q ? b.node.label.toLowerCase().includes(q) : true;
+			const matchesDistrict = activeDistrict === 'all' || activeDistrict === b.district;
+
+			let alpha = 1.0;
+			if (!matchesDistrict || !matchesSearch) alpha = 0.2;
+			else if (focusId && !isSelected && !isHovered && !isNeighbor) alpha = 0.55;
+
+			const fp = b.footprint * 0.5;
+			const pN = gridToScreen(b.gx - fp, b.gy - fp);
+			const pE = gridToScreen(b.gx + fp, b.gy - fp);
+			const pS = gridToScreen(b.gx + fp, b.gy + fp);
+			const pW = gridToScreen(b.gx - fp, b.gy + fp);
+			const h = b.heightPx * camZoom;
+
+			ctx.save();
+			ctx.globalAlpha = alpha;
+
+			// Ground shadow
+			ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
 			ctx.beginPath();
-			for (const e of simEdges) {
-				const s = e.source as SimNode, t = e.target as SimNode;
-				if (s.x == null || t.x == null || s.y == null || t.y == null) continue;
-				const key = `${s.id}->${t.id}`;
-				if (connectedEdgeKeys.has(key)) {
-					ctx.moveTo(s.x * scale + offsetX, s.y * scale + offsetY);
-					ctx.lineTo(t.x * scale + offsetX, t.y * scale + offsetY);
+			ctx.moveTo(pE.x, pE.y);
+			ctx.lineTo(pE.x + h * 0.35, pE.y + h * 0.14);
+			ctx.lineTo(pS.x + h * 0.35, pS.y + h * 0.14);
+			ctx.lineTo(pS.x, pS.y);
+			ctx.closePath();
+			ctx.fill();
+
+			// Left wall (W -> S)
+			ctx.fillStyle = meta.left;
+			ctx.beginPath();
+			ctx.moveTo(pW.x, pW.y);
+			ctx.lineTo(pS.x, pS.y);
+			ctx.lineTo(pS.x, pS.y - h);
+			ctx.lineTo(pW.x, pW.y - h);
+			ctx.closePath();
+			ctx.fill();
+
+			// Right wall (S -> E)
+			ctx.fillStyle = meta.right;
+			ctx.beginPath();
+			ctx.moveTo(pS.x, pS.y);
+			ctx.lineTo(pE.x, pE.y);
+			ctx.lineTo(pE.x, pE.y - h);
+			ctx.lineTo(pS.x, pS.y - h);
+			ctx.closePath();
+			ctx.fill();
+
+			// Floor / window bands when zoomed enough
+			if (camZoom >= 0.65 && b.floors >= 2) {
+				ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+				ctx.lineWidth = Math.max(0.7, 0.9 * camZoom);
+				for (let f = 1; f < b.floors; f++) {
+					const fy = (f / b.floors) * h;
+					ctx.beginPath();
+					ctx.moveTo(pW.x + 2, pW.y - fy);
+					ctx.lineTo(pS.x - 1, pS.y - fy);
+					ctx.lineTo(pE.x - 2, pE.y - fy);
+					ctx.stroke();
 				}
 			}
-			ctx.stroke();
-		}
 
-		// Minimap nodes
-		for (const n of simNodes) {
-			if (n.x == null || n.y == null) continue;
-			const nx = n.x * scale + offsetX;
-			const ny = n.y * scale + offsetY;
-			const isHovered = activeNode?.id === n.id;
-			const isClosest = closestNodeIds.has(n.id);
-			const baseDotR = Math.max(1.2, Math.min(3.5, (n.size ?? 2.4) * 0.28));
-
+			// Roof face
+			ctx.fillStyle = meta.top;
 			ctx.beginPath();
-			ctx.arc(nx, ny, isHovered ? Math.max(4.2, baseDotR + 2) : isClosest ? Math.max(2.6, baseDotR + 1) : baseDotR, 0, Math.PI * 2);
-			if (isHovered) {
-				ctx.fillStyle = '#9c3f5a';
+			ctx.moveTo(pN.x, pN.y - h);
+			ctx.lineTo(pE.x, pE.y - h);
+			ctx.lineTo(pS.x, pS.y - h);
+			ctx.lineTo(pW.x, pW.y - h);
+			ctx.closePath();
+			ctx.fill();
+
+			// Highlight rim
+			ctx.strokeStyle = isSelected || isHovered ? '#ffffff' : meta.roofRim;
+			ctx.lineWidth = isSelected || isHovered ? Math.max(2, 2.5 * camZoom) : Math.max(0.8, camZoom);
+			ctx.stroke();
+
+			// Document count courtyard pips along front edge
+			const docPips = Math.min(5, Math.max(1, Math.ceil(Number(b.node.documents ?? 0) / 12)));
+			if (camZoom >= 0.7 && Number(b.node.documents ?? 0) > 0) {
+				ctx.fillStyle = '#ffffff';
+				for (let dp = 0; dp < docPips; dp++) {
+					const t = (dp + 1) / (docPips + 1);
+					const px = pW.x + (pS.x - pW.x) * t;
+					const py = pW.y + (pS.y - pW.y) * t + 3 * camZoom;
+					ctx.beginPath();
+					ctx.arc(px, py, Math.max(1.5, 2.2 * camZoom), 0, Math.PI * 2);
+					ctx.fill();
+				}
+			}
+
+			// Sims-style floating plumbob over selected building
+			if (isSelected) {
+				const bob = Math.sin(plumbobPhase) * 4 * camZoom;
+				const topCenter = gridToScreen(b.gx, b.gy);
+				const py = topCenter.y - h - 22 * camZoom + bob;
+				const pw = 7 * camZoom;
+				const ph = 12 * camZoom;
+
+				ctx.fillStyle = '#22c55e';
+				ctx.beginPath();
+				ctx.moveTo(topCenter.x, py - ph);
+				ctx.lineTo(topCenter.x + pw, py);
+				ctx.lineTo(topCenter.x, py + ph);
+				ctx.lineTo(topCenter.x - pw, py);
+				ctx.closePath();
 				ctx.fill();
-				ctx.strokeStyle = '#ffffff';
-				ctx.lineWidth = 1.2;
+				ctx.strokeStyle = '#dcfce7';
+				ctx.lineWidth = 1.5;
 				ctx.stroke();
-			} else if (isClosest) {
-				ctx.fillStyle = colorFor(n.group);
-				ctx.fill();
-				ctx.strokeStyle = '#9c3f5a';
-				ctx.lineWidth = 0.9;
-				ctx.stroke();
-			} else {
-				ctx.fillStyle = activeNode ? 'rgba(125, 118, 108, .3)' : colorFor(n.group);
-				ctx.fill();
+			}
+
+			ctx.restore();
+
+			// Record bounding box for fast pointer hit-testing
+			newHits.push({
+				id: b.node.id,
+				minX: Math.min(pN.x, pW.x, pE.x, pS.x),
+				maxX: Math.max(pN.x, pW.x, pE.x, pS.x),
+				minY: Math.min(pN.y - h, pW.y - h, pE.y - h),
+				maxY: pS.y
+			});
+		}
+		hitPolys = newHits;
+
+		// 4. Draw glowing transit arcs from focused building to its top neighbors
+		if (focusId) {
+			const srcB = buildingById.get(focusId);
+			const nbrs = (adjacency.get(focusId) ?? []).slice(0, 12);
+			if (srcB) {
+				const sPt = gridToScreen(srcB.gx, srcB.gy);
+				const sy = sPt.y - srcB.heightPx * camZoom;
+
+				for (const nb of nbrs) {
+					const dstB = buildingById.get(nb.neighborId);
+					if (!dstB) continue;
+					const dPt = gridToScreen(dstB.gx, dstB.gy);
+					const dy = dPt.y - dstB.heightPx * camZoom;
+
+					const midX = (sPt.x + dPt.x) / 2;
+					const midY = Math.min(sy, dy) - 36 * camZoom;
+
+					ctx.save();
+					ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+					ctx.lineWidth = Math.max(1.5, Math.min(3.5, 1.5 + nb.count * 0.15));
+					ctx.setLineDash([5, 4]);
+					ctx.beginPath();
+					ctx.moveTo(sPt.x, sy);
+					ctx.quadraticCurveTo(midX, midY, dPt.x, dy);
+					ctx.stroke();
+					ctx.restore();
+				}
 			}
 		}
 
-		// Viewport rectangle
-		const vpX0 = (-transform.x) / transform.k;
-		const vpY0 = (-transform.y) / transform.k;
-		const vpX1 = (width - transform.x) / transform.k;
-		const vpY1 = (height - transform.y) / transform.k;
+		// 5. Crisp street-sign labels (only for landmarks when zoomed out, or focused + neighbors, or zoomed in)
+		ctx.save();
+		ctx.textAlign = 'center';
+		for (const b of sortedBuildings) {
+			const isSelected = selectedId === b.node.id;
+			const isHovered = hoveredId === b.node.id;
+			const isNeighbor = focusId ? focusNeighbors.has(b.node.id) : false;
+			const isLandmark = b.heightPx >= 72;
+			const show =
+				isSelected ||
+				isHovered ||
+				isNeighbor ||
+				(q && b.node.label.toLowerCase().includes(q)) ||
+				(camZoom >= 1.25 && b.heightPx >= 36) ||
+				(camZoom >= 0.72 && isLandmark);
 
-		const rx = vpX0 * scale + offsetX;
-		const ry = vpY0 * scale + offsetY;
-		const rw = (vpX1 - vpX0) * scale;
-		const rh = (vpY1 - vpY0) * scale;
+			if (!show) continue;
+			const pt = gridToScreen(b.gx, b.gy);
+			const ly = pt.y - b.heightPx * camZoom - (isSelected ? 40 : 10) * camZoom;
+			const label = b.node.label.length > 26 ? b.node.label.slice(0, 24) + '…' : b.node.label;
+			ctx.font = `${isSelected || isHovered ? 700 : 600} 11px system-ui, sans-serif`;
+			const tw = ctx.measureText(label).width + 12;
 
-		ctx.fillStyle = 'rgba(156, 63, 90, 0.12)';
-		ctx.fillRect(rx, ry, rw, rh);
-		ctx.strokeStyle = '#9c3f5a';
-		ctx.lineWidth = 1.2;
-		ctx.strokeRect(rx, ry, rw, rh);
+			ctx.fillStyle = isSelected ? '#0f172a' : 'rgba(255, 255, 255, 0.92)';
+			ctx.strokeStyle = isSelected ? '#22c55e' : 'rgba(148, 163, 184, 0.55)';
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.roundRect(pt.x - tw / 2, ly - 10, tw, 20, 6);
+			ctx.fill();
+			ctx.stroke();
+
+			ctx.fillStyle = isSelected ? '#ffffff' : '#0f172a';
+			ctx.fillText(label, pt.x, ly + 4);
+		}
+		ctx.restore();
 
 		ctx.restore();
 	}
 
-	function fitToView() {
-		if (!canvasEl || !zoomBehavior || !simNodes.length) return;
-		const bounds = getGraphBounds();
-		const scale = Math.min(1.8, Math.max(0.04, Math.min(width / bounds.w, height / bounds.h)));
-		const tx = width / 2 - scale * (bounds.minX + bounds.w / 2);
-		const ty = height / 2 - scale * (bounds.minY + bounds.h / 2);
-		select(canvasEl)
-			.transition().duration(280)
-			.call(zoomBehavior.transform as any, zoomIdentity.translate(tx, ty).scale(scale));
-	}
-
-	function nodeAt(px: number, py: number): SimNode | null {
-		const x = (px - transform.x) / transform.k;
-		const y = (py - transform.y) / transform.k;
-		let best: SimNode | null = null, bestDist = Infinity;
-		for (const n of simNodes) {
-			if (n.x == null || n.y == null) continue;
-			const r = Math.max((n.size ?? 2.4) + 12, 16 / transform.k);
-			const d = Math.hypot(n.x - x, n.y - y);
-			if (d <= r && d < bestDist) { best = n; bestDist = d; }
+	function tick() {
+		plumbobPhase += 0.06;
+		draw();
+		if (selectedId) {
+			animFrame = requestAnimationFrame(tick);
+		} else {
+			animFrame = 0;
 		}
-		return best;
 	}
 
-	let potentialDrag: SimNode | null = null;
+	$effect(() => {
+		// Trigger redraw whenever state changes
+		void city;
+		void camX;
+		void camY;
+		void camZoom;
+		void rotation;
+		void hoveredId;
+		void selectedId;
+		void searchQuery;
+		void activeDistrict;
+		void showAllHighways;
+		void width;
+		void height;
+		draw();
+		if (selectedId && !animFrame) {
+			animFrame = requestAnimationFrame(tick);
+		}
+	});
+
+	// Pointer interaction (pan, zoom, click)
+	let dragging = false;
+	let dragMoved = false;
 	let dragStartX = 0;
 	let dragStartY = 0;
-	let isRealDrag = false;
-	let dragging: SimNode | null = null;
-	let minimapDragging = false;
+	let camStartX = 0;
+	let camStartY = 0;
+
+	function findHit(clientX: number, clientY: number): string | null {
+		if (!canvasEl) return null;
+		const rect = canvasEl.getBoundingClientRect();
+		const x = clientX - rect.left;
+		const y = clientY - rect.top;
+		for (let i = hitPolys.length - 1; i >= 0; i--) {
+			const h = hitPolys[i];
+			if (x >= h.minX && x <= h.maxX && y >= h.minY && y <= h.maxY) {
+				return h.id;
+			}
+		}
+		return null;
+	}
 
 	function onPointerDown(e: PointerEvent) {
-		const rect = canvasEl!.getBoundingClientRect();
-		const hit = nodeAt(e.clientX - rect.left, e.clientY - rect.top);
-		if (hit) {
-			potentialDrag = hit;
-			dragStartX = e.clientX;
-			dragStartY = e.clientY;
-			isRealDrag = false;
-			canvasEl!.setPointerCapture(e.pointerId);
-		}
+		dragging = true;
+		dragMoved = false;
+		dragStartX = e.clientX;
+		dragStartY = e.clientY;
+		camStartX = camX;
+		camStartY = camY;
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 
 	function onPointerMove(e: PointerEvent) {
-		const rect = canvasEl!.getBoundingClientRect();
-		const px = e.clientX - rect.left, py = e.clientY - rect.top;
-
-		if (potentialDrag && !isRealDrag) {
-			if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) > 4) {
-				isRealDrag = true;
-				dragging = potentialDrag;
-				dragging.fx = dragging.x;
-				dragging.fy = dragging.y;
-				simulation?.alphaTarget(0.3).restart();
-			}
-		}
-
-		if (dragging && isRealDrag) {
-			dragging.fx = (px - transform.x) / transform.k;
-			dragging.fy = (py - transform.y) / transform.k;
-			scheduleDraw();
+		if (dragging) {
+			const dx = e.clientX - dragStartX;
+			const dy = e.clientY - dragStartY;
+			if (Math.hypot(dx, dy) > 4) dragMoved = true;
+			camX = camStartX + dx;
+			camY = camStartY + dy;
 			return;
 		}
-
-		const hit = nodeAt(px, py);
-		const nextHovered = hit?.id ?? null;
-		if (nextHovered !== hoveredId) {
-			hoveredId = nextHovered;
-			canvasEl!.style.cursor = hit ? 'pointer' : 'grab';
-			scheduleDraw();
-		}
+		hoveredId = findHit(e.clientX, e.clientY);
 	}
 
 	function onPointerUp(e: PointerEvent) {
-		const wasDragging = isRealDrag && dragging;
-		if (dragging) {
-			dragging.fx = null;
-			dragging.fy = null;
-			simulation?.alphaTarget(0);
-			dragging = null;
-		}
-		potentialDrag = null;
-		isRealDrag = false;
-		try { canvasEl!.releasePointerCapture(e.pointerId); } catch {}
-
-		if (wasDragging) {
-			return;
-		}
-
-		const rect = canvasEl!.getBoundingClientRect();
-		const hit = nodeAt(e.clientX - rect.left, e.clientY - rect.top);
-		if (hit) {
-			if (selectedNodeId === hit.id) {
-				selectedNodeId = null;
+		const wasClick = !dragMoved;
+		dragging = false;
+		if (wasClick) {
+			const hit = findHit(e.clientX, e.clientY);
+			if (hit) {
+				selectedId = hit;
+				loadRelatedDocs(hit);
+				const b = buildingById.get(hit);
+				if (b) onNodeClick?.(b.node);
 			} else {
-				focusNode(hit.id);
-			}
-			onNodeClick?.(hit);
-			scheduleDraw();
-		} else {
-			// Clicked background: clear selection
-			selectedNodeId = null;
-			scheduleDraw();
-		}
-	}
-
-	function panToMinimap(e: PointerEvent) {
-		if (!minimapCanvasEl || !zoomBehavior || !canvasEl) return;
-		const rect = minimapCanvasEl.getBoundingClientRect();
-		const mx = e.clientX - rect.left;
-		const my = e.clientY - rect.top;
-		const bounds = getGraphBounds();
-		const pad = 12;
-		const availW = minimapWidth - pad * 2;
-		const availH = minimapHeight - pad * 2;
-		const scale = Math.min(availW / bounds.w, availH / bounds.h);
-		const offsetX = pad + (availW - bounds.w * scale) / 2 - bounds.minX * scale;
-		const offsetY = pad + (availH - bounds.h * scale) / 2 - bounds.minY * scale;
-
-		const targetGraphX = (mx - offsetX) / scale;
-		const targetGraphY = (my - offsetY) / scale;
-
-		const nextTx = width / 2 - targetGraphX * transform.k;
-		const nextTy = height / 2 - targetGraphY * transform.k;
-
-		select(canvasEl).call(
-			zoomBehavior.transform as any,
-			zoomIdentity.translate(nextTx, nextTy).scale(transform.k)
-		);
-	}
-
-	function onMinimapPointerDown(e: PointerEvent) {
-		minimapDragging = true;
-		minimapCanvasEl?.setPointerCapture(e.pointerId);
-		panToMinimap(e);
-	}
-	function onMinimapPointerMove(e: PointerEvent) {
-		if (minimapDragging) panToMinimap(e);
-	}
-	function onMinimapPointerUp(e: PointerEvent) {
-		minimapDragging = false;
-		try { minimapCanvasEl?.releasePointerCapture(e.pointerId); } catch {}
-	}
-
-	function zoomBy(factor: number) {
-		if (!canvasEl || !zoomBehavior) return;
-		select(canvasEl).transition().duration(200).call(zoomBehavior.scaleBy as any, factor);
-	}
-
-	function focusNode(nodeId: string) {
-		selectedNodeId = nodeId;
-		hoveredId = null;
-		scheduleDraw();
-		const target = simNodes.find((n) => n.id === nodeId);
-		if (!target || target.x == null || target.y == null || !canvasEl || !zoomBehavior) return;
-		select(canvasEl)
-			.transition()
-			.duration(350)
-			.call(
-				zoomBehavior.transform as any,
-				zoomIdentity.translate(width / 2 - target.x * transform.k, height / 2 - target.y * transform.k).scale(transform.k)
-			);
-	}
-
-	// ── CONNECTED COMPONENT DISCOVERY & MULTI-GRAPH SEPARATION ──
-	$effect(() => {
-		simNodes = nodes.map((n) => ({
-			...n,
-			size: calcNodeRadius(n)
-		}));
-		const byId = new Map(simNodes.map((n) => [n.id, n]));
-		simEdges = edges
-			.filter((e) => byId.has(e.source) && byId.has(e.target))
-			.map((e) => ({ ...e }));
-
-		// Build adjacency list for connected component analysis
-		const adj = new Map<string, string[]>();
-		for (const n of simNodes) adj.set(n.id, []);
-		for (const e of simEdges) {
-			const sId = typeof e.source === 'object' ? e.source.id : e.source;
-			const tId = typeof e.target === 'object' ? e.target.id : e.target;
-			adj.get(sId)?.push(tId);
-			adj.get(tId)?.push(sId);
-		}
-
-		// BFS to find all disconnected subgraphs (components)
-		const visited = new Set<string>();
-		const discoveredComponents: Component[] = [];
-		let compId = 0;
-
-		for (const n of simNodes) {
-			if (visited.has(n.id)) continue;
-			const queue = [n.id];
-			visited.add(n.id);
-			const compNodeIds = new Set<string>();
-			const compNodes: SimNode[] = [];
-
-			while (queue.length > 0) {
-				const currId = queue.shift()!;
-				compNodeIds.add(currId);
-				const nodeObj = byId.get(currId);
-				if (nodeObj) compNodes.push(nodeObj);
-
-				for (const neighborId of adj.get(currId) ?? []) {
-					if (!visited.has(neighborId)) {
-						visited.add(neighborId);
-						queue.push(neighborId);
-					}
-				}
-			}
-
-			const radius = Math.max(180, Math.sqrt(compNodes.length) * 130 + 80);
-			discoveredComponents.push({
-				id: compId++,
-				nodeIds: compNodeIds,
-				nodes: compNodes,
-				cx: width / 2,
-				cy: height / 2,
-				radius
-			});
-		}
-
-		// Sort components by node count descending
-		discoveredComponents.sort((a, b) => b.nodes.length - a.nodes.length);
-
-		// Distribute component centers so disconnected graphs are well separated
-		// and never clutter in the middle!
-		if (discoveredComponents.length === 1) {
-			discoveredComponents[0].cx = width / 2;
-			discoveredComponents[0].cy = height / 2;
-		} else if (discoveredComponents.length > 1) {
-			// Center the largest component
-			discoveredComponents[0].cx = width / 2;
-			discoveredComponents[0].cy = height / 2;
-
-			// Arrange subsequent subgraphs radially around it with generous breathing room (+100% distance)
-			const baseOrbit = discoveredComponents[0].radius + 680;
-			const remaining = discoveredComponents.length - 1;
-			for (let i = 1; i < discoveredComponents.length; i++) {
-				const angle = ((i - 1) * Math.PI * 2) / remaining;
-				// If many small components, stagger orbits to prevent overlap
-				const orbit = remaining > 6 ? baseOrbit + (i % 2) * 360 : baseOrbit;
-				discoveredComponents[i].cx = width / 2 + Math.cos(angle) * orbit;
-				discoveredComponents[i].cy = height / 2 + Math.sin(angle) * orbit;
+				selectedId = null;
+				relatedDocs = [];
 			}
 		}
-		components = discoveredComponents;
-		clusterCount = discoveredComponents.length;
+	}
 
-		// Seed initial node coordinates and target anchors
-		for (const comp of components) {
-			const count = Math.max(1, comp.nodes.length);
-			const angleStep = (Math.PI * 2) / count;
-			comp.nodes.forEach((n, idx) => {
-				n.componentId = comp.id;
-				n.targetX = comp.cx;
-				n.targetY = comp.cy;
-				if (n.x == null || isNaN(n.x)) {
-					const spread = Math.min(comp.radius * 0.75, 50 + Math.sqrt(idx) * 44);
-					n.x = comp.cx + Math.cos(idx * angleStep) * spread;
-					n.y = comp.cy + Math.sin(idx * angleStep) * spread;
-				}
-			});
-		}
-
-		let fitted = false;
-		simulation?.stop();
-
-		// Simulation physics (+100% node distance):
-		// - Link distance doubled from 120 to 240
-		// - Repulsion charge doubled from -340 to -680 (distanceMax doubled from 850 to 1700)
-		// - Collision padding doubled from +18 to +36
-		// - Per-component target X/Y anchoring so disconnected graphs stay in their own space!
-		simulation = forceSimulation(simNodes as any)
-			.force('link', forceLink(simEdges).id((d: any) => d.id).distance(240).strength(0.35))
-			.force('charge', forceManyBody().strength(-680).distanceMax(1700))
-			.force('collide', forceCollide().radius((d: any) => (d.size ?? 2.4) + 36).strength(0.85))
-			.force('x', forceX((d: any) => d.targetX ?? width / 2).strength((d: any) => (d._isNeighbor ? 0.35 : 0.08)))
-			.force('y', forceY((d: any) => d.targetY ?? height / 2).strength((d: any) => (d._isNeighbor ? 0.35 : 0.08)))
-			.on('tick', scheduleDraw)
-			.on('end', () => { if (!fitted) { fitted = true; fitToView(); } });
-
-		for (let i = 0; i < 300 && (simulation.alpha() ?? 0) > simulation.alphaMin(); i++) simulation.tick();
-		fitToView();
-		scheduleDraw();
-
-		return () => simulation?.stop();
-	});
-
-	// ── ADJACENT NODE SEPARATION ON CLICK ──
-	// When a node is clicked / selected, its 1-hop adjacent neighbors bloom outward
-	// radially in an uncluttered circle to provide clear viewing of all connections.
-	$effect(() => {
-		const selId = selectedNodeId;
-		if (!simulation || !simNodes.length) return;
-
-		if (!selId) {
-			// Deselected: restore default component targets & default link distances
-			for (const comp of components) {
-				for (const n of comp.nodes) {
-					n.targetX = comp.cx;
-					n.targetY = comp.cy;
-					n._isNeighbor = false;
-				}
-			}
-			const linkForce = simulation.force('link') as any;
-			if (linkForce) {
-				linkForce.distance(240).strength(0.35);
-			}
-			simulation.alpha(0.25).restart();
+	function onWheel(e: WheelEvent) {
+		e.preventDefault();
+		const factor = e.deltaY < 0 ? 1.12 : 0.89;
+		const nextZoom = Math.min(2.6, Math.max(0.35, camZoom * factor));
+		if (!canvasEl) {
+			camZoom = nextZoom;
 			return;
 		}
-
-		const sNode = simNodes.find((n) => n.id === selId);
-		if (!sNode || sNode.x == null || sNode.y == null) return;
-
-		// Collect direct (1-hop) neighbors
-		const neighborNodes: SimNode[] = [];
-		const neighborIds = new Set<string>();
-
-		for (const e of simEdges) {
-			const sIdVal = typeof e.source === 'object' ? e.source.id : e.source;
-			const tIdVal = typeof e.target === 'object' ? e.target.id : e.target;
-			if (sIdVal === selId && !neighborIds.has(tIdVal)) {
-				const n = simNodes.find((x) => x.id === tIdVal);
-				if (n) { neighborNodes.push(n); neighborIds.add(tIdVal); }
-			} else if (tIdVal === selId && !neighborIds.has(sIdVal)) {
-				const n = simNodes.find((x) => x.id === sIdVal);
-				if (n) { neighborNodes.push(n); neighborIds.add(sIdVal); }
-			}
-		}
-
-		// Reset non-neighbors to their component center
-		for (const comp of components) {
-			for (const n of comp.nodes) {
-				if (n.id !== selId && !neighborIds.has(n.id)) {
-					n.targetX = comp.cx;
-					n.targetY = comp.cy;
-					n._isNeighbor = false;
-				}
-			}
-		}
-
-		// Anchor the selected node where it is
-		sNode.targetX = sNode.x;
-		sNode.targetY = sNode.y;
-		sNode._isNeighbor = false;
-
-		if (neighborNodes.length > 0) {
-			// Generous radial separation so all adjacent nodes are clearly visible
-			const R = Math.max(300, 240 + neighborNodes.length * 28);
-
-			// Sort neighbors by existing angle from sNode to preserve natural topological direction
-			neighborNodes.sort((a, b) => {
-				const angleA = Math.atan2((a.y ?? sNode.y!) - sNode.y!, (a.x ?? sNode.x!) - sNode.x!);
-				const angleB = Math.atan2((b.y ?? sNode.y!) - sNode.y!, (b.x ?? sNode.x!) - sNode.x!);
-				return angleA - angleB;
-			});
-
-			const baseAngle = Math.atan2(
-				(neighborNodes[0].y ?? sNode.y!) - sNode.y!,
-				(neighborNodes[0].x ?? sNode.x!) - sNode.x!
-			);
-			const step = (Math.PI * 2) / neighborNodes.length;
-
-			neighborNodes.forEach((n, idx) => {
-				n._isNeighbor = true;
-				const angle = baseAngle + idx * step;
-				n.targetX = sNode.x! + Math.cos(angle) * R;
-				n.targetY = sNode.y! + Math.sin(angle) * R;
-
-				// Give an outward velocity impulse so nodes smoothly bloom outward
-				const curDist = Math.hypot((n.x ?? sNode.x!) - sNode.x!, (n.y ?? sNode.y!) - sNode.y!);
-				if (curDist < R * 0.9) {
-					n.vx = (n.targetX - (n.x ?? sNode.x!)) * 0.22;
-					n.vy = (n.targetY - (n.y ?? sNode.y!)) * 0.22;
-				}
-			});
-
-			// Expand link distance for incident edges connecting to the selected node
-			const linkForce = simulation.force('link') as any;
-			if (linkForce) {
-				linkForce.distance((d: any) => {
-					const s = typeof d.source === 'object' ? d.source.id : d.source;
-					const t = typeof d.target === 'object' ? d.target.id : d.target;
-					return (s === selId || t === selId) ? R : 240;
-				}).strength((d: any) => {
-					const s = typeof d.source === 'object' ? d.source.id : d.source;
-					const t = typeof d.target === 'object' ? d.target.id : d.target;
-					return (s === selId || t === selId) ? 0.65 : 0.35;
-				});
-			}
-
-			simulation.alpha(0.35).restart();
-		}
-	});
-
-	$effect(() => {
-		if (!canvasEl) return;
-		zoomBehavior = zoom<HTMLCanvasElement, unknown>()
-			.scaleExtent([0.04, 4])
-			.filter((e: any) => !dragging && !e.target.closest?.('button') && !e.target.closest?.('.context-hud') && !e.target.closest?.('.context-map-wrap'))
-			.on('zoom', (e: D3ZoomEvent<HTMLCanvasElement, unknown>) => {
-				transform = e.transform;
-				scheduleDraw();
-			});
-		select(canvasEl).call(zoomBehavior);
-		fitToView();
-	});
-
-	function resize(el: HTMLDivElement) {
-		const ro = new ResizeObserver(([entry]) => {
-			width = entry.contentRect.width || width;
-			height = Math.max(480, entry.contentRect.height || height);
-			scheduleDraw();
-		});
-		ro.observe(el);
-		return { destroy() { ro.disconnect(); } };
+		const rect = canvasEl.getBoundingClientRect();
+		const mx = e.clientX - rect.left - width / 2;
+		const my = e.clientY - rect.top - height / 2;
+		const ratio = nextZoom / camZoom;
+		camX = mx - (mx - camX) * ratio;
+		camY = my - (my - camY) * ratio;
+		camZoom = nextZoom;
 	}
 
-	const searchHits = $derived(
-		searchFilter.trim()
-			? nodes.filter((n) => n.label.toLowerCase().includes(searchFilter.trim().toLowerCase())).slice(0, 7)
-			: []
-	);
+	onMount(() => {
+		const ro = new ResizeObserver((entries) => {
+			for (const entry of entries) {
+				width = Math.max(320, Math.floor(entry.contentRect.width));
+				height = Math.max(480, Math.floor(entry.contentRect.height));
+			}
+		});
+		if (wrapEl) ro.observe(wrapEl);
+		setTimeout(fitCity, 30);
+		return () => {
+			ro.disconnect();
+			if (animFrame) cancelAnimationFrame(animFrame);
+		};
+	});
 </script>
 
-<div class="graph-wrap" bind:this={wrapEl} use:resize>
-	{#if !nodes.length}
-		<div class="graph-empty">
-			<Icon name="refresh" size={24} />
-			<p class="hint">No concepts linked in the graph yet. Ingest documents and run relink to build knowledge links.</p>
+<div class="city-wrap" bind:this={wrapEl}>
+	<canvas
+		bind:this={canvasEl}
+		width={Math.round(width * dpr)}
+		height={Math.round(height * dpr)}
+		style="width: {width}px; height: {height}px; cursor: {hoveredId ? 'pointer' : 'grab'};"
+		onpointerdown={onPointerDown}
+		onpointermove={onPointerMove}
+		onpointerup={onPointerUp}
+		onwheel={onWheel}
+	></canvas>
+
+	<!-- Top-Left Urban Search & District Filter HUD -->
+	<div class="hud-top">
+		<div class="search-box">
+			<Icon name="search" size={14} />
+			<input
+				type="text"
+				placeholder="Search concept building…"
+				bind:value={searchQuery}
+			/>
+			{#if searchQuery}
+				<button class="clear-btn" onclick={() => (searchQuery = '')} title="Clear">×</button>
+			{/if}
 		</div>
-	{:else}
-		<!-- Floating Glass Toolbar -->
-		<div class="graph-toolbar">
-			<div class="search-box">
-				<Icon name="search" size={13} />
-				<input
-					type="text"
-					placeholder="Find concept…"
-					bind:value={searchFilter}
-					onfocus={() => (searchFocused = true)}
-					onblur={() => setTimeout(() => (searchFocused = false), 450)}
-				/>
-				{#if searchFilter}
-					<button class="clear-btn" onclick={() => (searchFilter = '')} aria-label="Clear search">×</button>
-				{/if}
-				{#if searchFocused && searchHits.length}
-					<div class="search-dropdown">
-						{#each searchHits as hit (hit.id)}
-							<button
-								type="button"
-								class="search-hit"
-								onpointerdown={(e) => { e.preventDefault(); focusNode(hit.id); searchFilter = ''; searchFocused = false; }}
-								onmousedown={(e) => { e.preventDefault(); focusNode(hit.id); searchFilter = ''; searchFocused = false; }}
-								onclick={() => { focusNode(hit.id); searchFilter = ''; searchFocused = false; }}
-							>
-								<span class="hit-dot" style="background: {colorFor(hit.group)}"></span>
-								<span class="hit-label">{hit.label}</span>
-								{#if hit.group}<span class="hit-group">{hit.group}</span>{/if}
-							</button>
+		{#if searchMatches.length > 0}
+			<div class="search-dropdown">
+				{#each searchMatches as b (b.node.id)}
+					<button class="search-item" onclick={() => { flyToBuilding(b); searchQuery = ''; }}>
+						<span class="dot" style="background: {DISTRICTS[b.district].accent}"></span>
+						<span class="name">{b.node.label}</span>
+						<span class="meta">{b.node.documents ?? 0} docs</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+		<div class="district-pills">
+			<button class="pill" class:on={activeDistrict === 'all'} onclick={() => (activeDistrict = 'all')}>
+				All ({city.buildings.length})
+			</button>
+			{#each city.blocks as bl (bl.key)}
+				<button
+					class="pill"
+					class:on={activeDistrict === bl.key}
+					onclick={() => (activeDistrict = activeDistrict === bl.key ? 'all' : bl.key)}
+				>
+					<span class="dot" style="background: {bl.meta.accent}"></span>
+					{bl.meta.label} ({bl.count})
+				</button>
+			{/each}
+		</div>
+	</div>
+
+	<!-- Hover Tooltip when no drawer is covering or hovering another building -->
+	{#if hoveredBuilding && hoveredBuilding.node.id !== selectedId}
+		<div class="hover-card">
+			<div class="hover-title">{hoveredBuilding.node.label}</div>
+			<div class="hover-meta">
+				<span>{DISTRICTS[hoveredBuilding.district].label}</span>
+				<span>· {hoveredBuilding.node.documents ?? 0} docs</span>
+				<span>· {hoveredBuilding.node.mentions ?? 0} mentions</span>
+				<span>· {hoveredBuilding.node.degree ?? 0} links</span>
+			</div>
+			<div class="hover-hint">Click building to explore documents &amp; links</div>
+		</div>
+	{/if}
+
+	<!-- Bottom-Left Camera Controls -->
+	<div class="hud-controls">
+		<button class="ctrl-btn" onclick={() => (camZoom = Math.min(2.6, camZoom * 1.2))} title="Zoom in">+</button>
+		<button class="ctrl-btn" onclick={() => (camZoom = Math.max(0.35, camZoom * 0.82))} title="Zoom out">−</button>
+		<button class="ctrl-btn" onclick={() => { rotation = ((rotation + 1) % 4) as 0 | 1 | 2 | 3; }} title="Rotate city 90°">↻ 90°</button>
+		<button class="ctrl-btn" onclick={fitCity} title="Fit entire city">Fit</button>
+		<button
+			class="ctrl-btn"
+			class:active={showAllHighways}
+			onclick={() => (showAllHighways = !showAllHighways)}
+			title="Toggle background concept roads"
+		>
+			Roads
+		</button>
+	</div>
+
+	<!-- Right City Inspector Drawer: Concept + Related Documents -->
+	{#if selectedBuilding}
+		{@const b = selectedBuilding}
+		{@const dMeta = DISTRICTS[b.district]}
+		{@const nbrs = (adjacency.get(b.node.id) ?? []).slice(0, 18)}
+		<aside class="inspector">
+			<div class="insp-head">
+				<div>
+					<span class="insp-badge" style="background: {dMeta.plaza}; color: {dMeta.accent}; border-color: {dMeta.plazaBorder}">
+						{dMeta.label}
+					</span>
+					<h3>{b.node.label}</h3>
+				</div>
+				<button class="close-btn" onclick={() => (selectedId = null)} title="Close">×</button>
+			</div>
+
+			<div class="kpis">
+				<div class="kpi"><strong>{b.node.documents ?? 0}</strong><span>Documents</span></div>
+				<div class="kpi"><strong>{b.node.mentions ?? 0}</strong><span>Mentions</span></div>
+				<div class="kpi"><strong>{b.node.degree ?? 0}</strong><span>Links</span></div>
+			</div>
+
+			<div class="insp-section">
+				<h4>Related Documents ({relatedDocs.length})</h4>
+				{#if docsLoading}
+					<p class="muted">Loading documents…</p>
+				{:else if docsError}
+					<p class="muted">{docsError}</p>
+				{:else if relatedDocs.length === 0}
+					<p class="muted">No library documents linked yet.</p>
+				{:else}
+					<div class="doc-list">
+						{#each relatedDocs as doc (doc.id)}
+							<a class="doc-card" href={`/admin/${doc.id}`}>
+								<div class="doc-title">{doc.title}</div>
+								<div class="doc-meta">
+									<span>{doc.mentions} mentions</span>
+									{#if doc.folder_path}
+										<span>· {doc.folder_path}</span>
+									{/if}
+								</div>
+							</a>
 						{/each}
 					</div>
 				{/if}
 			</div>
 
-			<div class="btn-group">
-				<button type="button" onclick={() => zoomBy(1.35)} title="Zoom in" aria-label="Zoom in">+</button>
-				<button type="button" onclick={() => zoomBy(1 / 1.35)} title="Zoom out" aria-label="Zoom out">&minus;</button>
-				<button type="button" onclick={fitToView} title="Fit to view" aria-label="Fit to view">⤢</button>
-				<button
-					type="button"
-					class="toggle-btn"
-					class:active={minimapOpen}
-					onclick={() => { minimapOpen = !minimapOpen; scheduleDraw(); }}
-					title="Toggle Context Map"
-					aria-label="Toggle Context Map"
-				>
-					<Icon name="globe" size={13} />
-				</button>
-			</div>
-		</div>
-
-		<!-- Context HUD / Node Inspector Card -->
-		<div class="context-hud" class:has-focus={!!activeNode}>
-			{#if activeNode}
-				<div class="hud-header">
-					<div class="hud-title-row">
-						<span class="hud-swatch" style="background: {colorFor(activeNode.group)}"></span>
-						<h3 class="hud-title">{activeNode.label}</h3>
-						{#if selectedNodeId}
-							<button class="hud-close" onclick={() => { selectedNodeId = null; hoveredId = null; scheduleDraw(); }} title="Unpin selection" aria-label="Unpin selection">×</button>
+			<div class="insp-section">
+				<h4>Connected Buildings ({nbrs.length})</h4>
+				<div class="nbr-list">
+					{#each nbrs as nb (nb.neighborId)}
+						{@const nbB = buildingById.get(nb.neighborId)}
+						{#if nbB}
+							<button class="nbr-chip" onclick={() => flyToBuilding(nbB)}>
+								<span class="dot" style="background: {DISTRICTS[nbB.district].accent}"></span>
+								<span class="nbr-name">{nbB.node.label}</span>
+								<span class="nbr-rel">{nb.rels[0]} ({nb.count})</span>
+							</button>
 						{/if}
-					</div>
-					<div class="hud-badges">
-						{#if activeNode.group}<span class="hud-badge group">{activeNode.group}</span>{/if}
-						<span class="hud-badge">{activeNeighborhood.neighbors.length} direct connection{activeNeighborhood.neighbors.length === 1 ? '' : 's'}</span>
-						{#if activeNode.mentions}<span class="hud-badge">{activeNode.mentions} mention{activeNode.mentions === 1 ? '' : 's'}</span>{/if}
-						{#if activeNode.documents}<span class="hud-badge">{activeNode.documents} doc{activeNode.documents === 1 ? '' : 's'}</span>{/if}
-						{#if activeNode.size}<span class="hud-badge sub" title="Node radius based on volume of data held">Size: {activeNode.size.toFixed(1)}px</span>{/if}
-						{#if clusterCount > 1}
-							<span class="hud-badge sub">Cluster #{((simNodes.find(n => n.id === activeNode.id)?.componentId ?? 0) + 1)}</span>
-						{/if}
-					</div>
+					{/each}
 				</div>
-
-				<!-- Closest Connected Nodes (1-hop neighbors) -->
-				<div class="hud-neighbors">
-					<div class="hud-section-label">
-						<span>Closest Connected Concepts</span>
-						<span class="hud-count">({activeNeighborhood.neighbors.length})</span>
-					</div>
-					{#if activeNeighborhood.neighbors.length === 0}
-						<p class="hud-empty">This concept has no direct relations to other concepts.</p>
-					{:else}
-						<div class="neighbor-chips">
-							{#each activeNeighborhood.neighbors as item (item.node.id)}
-								<button
-									type="button"
-									class="neighbor-chip"
-									onclick={() => focusNode(item.node.id)}
-									onmouseenter={() => { hoveredId = item.node.id; scheduleDraw(); }}
-									onmouseleave={() => { hoveredId = null; scheduleDraw(); }}
-									title="Click to focus on {item.node.label}"
-								>
-									<span class="chip-dot" style="background: {colorFor(item.node.group)}"></span>
-									<span class="chip-name">{item.node.label}</span>
-									<span class="chip-rel">{item.rel.toLowerCase().replace(/_/g, ' ')}</span>
-								</button>
-							{/each}
-						</div>
-					{/if}
-				</div>
-			{:else}
-				<div class="hud-overview">
-					<div class="overview-stats">
-						<div class="stat-item">
-							<span class="stat-num">{nodes.length}</span>
-							<span class="stat-label">Concepts</span>
-						</div>
-						<div class="stat-item">
-							<span class="stat-num">{edges.length}</span>
-							<span class="stat-label">Relations</span>
-						</div>
-						{#if clusterCount > 1}
-							<div class="stat-item">
-								<span class="stat-num">{clusterCount}</span>
-								<span class="stat-label">Graph Clusters</span>
-							</div>
-						{/if}
-					</div>
-					<p class="hud-tip">
-						<Icon name="eye" size={12} />
-						Hover or click any concept to inspect its closest connections and context map.
-					</p>
-				</div>
-			{/if}
-		</div>
-
-		<!-- Interactive Context Map (Minimap) -->
-		{#if minimapOpen}
-			<div class="context-map-wrap">
-				<div class="context-map-header">
-					<div class="map-title">
-						<Icon name="globe" size={11} />
-						<span>Context Map</span>
-					</div>
-					<button
-						class="mini-btn"
-						onclick={() => { minimapOpen = false; }}
-						title="Hide Context Map"
-						aria-label="Hide Context Map"
-					>×</button>
-				</div>
-				<canvas
-					bind:this={minimapCanvasEl}
-					width={minimapWidth * dpr}
-					height={minimapHeight * dpr}
-					style="width: {minimapWidth}px; height: {minimapHeight}px;"
-					aria-label="Interactive context map overview"
-					onpointerdown={onMinimapPointerDown}
-					onpointermove={onMinimapPointerMove}
-					onpointerup={onMinimapPointerUp}
-				></canvas>
-				<div class="map-hint">Click / drag to pan</div>
 			</div>
-		{/if}
-
-		<!-- Main Canvas -->
-		<canvas
-			bind:this={canvasEl}
-			width={width * dpr}
-			height={height * dpr}
-			style="width: {width}px; height: {height}px;"
-			aria-label="Concept Knowledge Graph"
-			onpointerdown={onPointerDown}
-			onpointermove={onPointerMove}
-			onpointerup={onPointerUp}
-			onpointerleave={() => { if (!dragging) { hoveredId = null; scheduleDraw(); } }}
-		></canvas>
-
-		<!-- Bottom Category Legend -->
-		{#if paletteColors.size || Object.keys(COLORS).length}
-			<div class="graph-legend">
-				{#each [...new Set(nodes.map((n) => n.group).filter(Boolean))] as group (group)}
-					<span class="legend-item">
-						<span class="swatch" style="background: {colorFor(group)}"></span>
-						<span class="legend-label">{group}</span>
-					</span>
-				{/each}
-			</div>
-		{/if}
+		</aside>
 	{/if}
 </div>
 
 <style>
-	.graph-wrap {
+	.city-wrap {
 		position: relative;
 		width: 100%;
-		height: 100%;
+		height: 640px;
 		min-height: 520px;
-		flex: 1 1 auto;
-		border: 1px solid var(--line);
-		border-radius: var(--r-lg);
+		border-radius: 14px;
 		overflow: hidden;
-		background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--panel) 92%, #fff) 0%, var(--panel) 100%);
-		display: flex;
-		flex-direction: column;
+		border: 1px solid #cbd5e1;
+		background: #e8f0f8;
+		user-select: none;
 	}
-
-	.graph-empty {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		height: 100%;
-		min-height: 400px;
-		gap: .75rem;
-		color: var(--muted);
-	}
-
-	canvas {
-		display: block;
-		cursor: grab;
-		touch-action: none;
-		flex: 1 1 auto;
-	}
-
-	/* ── Floating Glass Toolbar ── */
-	.graph-toolbar {
+	.hud-top {
 		position: absolute;
-		top: .75rem;
-		right: .75rem;
-		z-index: 10;
+		top: 12px;
+		left: 12px;
+		right: 340px;
 		display: flex;
-		align-items: center;
-		gap: .5rem;
+		flex-direction: column;
+		gap: 8px;
+		pointer-events: none;
+		z-index: 4;
 	}
-
 	.search-box {
-		position: relative;
-		display: flex;
+		pointer-events: auto;
+		display: inline-flex;
 		align-items: center;
-		gap: .35rem;
-		background: var(--panel);
-		border: 1px solid var(--line);
-		border-radius: 9999px;
-		padding: .25rem .65rem;
-		backdrop-filter: var(--glass-blur);
-		-webkit-backdrop-filter: var(--glass-blur);
-		box-shadow: var(--shadow);
-		color: var(--muted);
+		gap: 6px;
+		width: 260px;
+		background: rgba(255, 255, 255, 0.94);
+		border: 1px solid #cbd5e1;
+		border-radius: 9px;
+		padding: 6px 10px;
+		box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
 	}
 	.search-box input {
-		border: none;
-		background: none;
-		font: inherit;
-		font-size: var(--text-xs);
-		color: var(--ink);
-		width: 7.5rem;
-		outline: none;
-		transition: width var(--duration-fast, 0.15s) var(--ease);
-	}
-	.search-box input:focus {
-		width: 11rem;
+		border: 0;
+		outline: 0;
+		background: transparent;
+		font-size: 13px;
+		width: 100%;
+		color: #0f172a;
 	}
 	.clear-btn {
-		border: none;
-		background: none;
-		color: var(--muted);
+		border: 0;
+		background: transparent;
+		font-size: 16px;
 		cursor: pointer;
-		font-size: .85rem;
-		padding: 0;
+		color: #64748b;
 	}
-
 	.search-dropdown {
-		position: absolute;
-		top: calc(100% + .35rem);
-		left: 0;
-		right: 0;
-		background: var(--panel);
-		border: 1px solid var(--line);
-		border-radius: var(--r);
-		backdrop-filter: var(--glass-blur);
-		-webkit-backdrop-filter: var(--glass-blur);
-		box-shadow: var(--shadow-lg);
-		max-height: 13rem;
-		overflow-y: auto;
-		z-index: 25;
-		display: flex;
-		flex-direction: column;
+		pointer-events: auto;
+		width: 280px;
+		background: #fff;
+		border: 1px solid #cbd5e1;
+		border-radius: 10px;
+		box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+		overflow: hidden;
 	}
-	.search-hit {
+	.search-item {
+		width: 100%;
 		display: flex;
 		align-items: center;
-		gap: .4rem;
-		padding: .4rem .6rem;
-		border: none;
-		background: none;
-		font: inherit;
-		font-size: var(--text-xs);
-		color: var(--ink);
-		cursor: pointer;
+		gap: 8px;
+		padding: 8px 10px;
+		border: 0;
+		background: #fff;
 		text-align: left;
-	}
-	.search-hit:hover {
-		background: var(--accent-soft);
-		color: var(--accent-ink);
-	}
-	.hit-dot {
-		width: .5rem;
-		height: .5rem;
-		border-radius: 50%;
-		flex: 0 0 auto;
-	}
-	.hit-label {
-		flex: 1 1 auto;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.hit-group {
-		font-size: .65rem;
-		color: var(--muted);
-		background: var(--panel-2);
-		padding: .1rem .3rem;
-		border-radius: 4px;
-	}
-
-	.btn-group {
-		display: flex;
-		align-items: center;
-		background: var(--panel);
-		border: 1px solid var(--line);
-		border-radius: 9999px;
-		backdrop-filter: var(--glass-blur);
-		-webkit-backdrop-filter: var(--glass-blur);
-		box-shadow: var(--shadow);
-		overflow: hidden;
-	}
-	.btn-group button {
-		width: 1.85rem;
-		height: 1.85rem;
-		border: none;
-		background: none;
 		cursor: pointer;
-		font-size: 1rem;
-		line-height: 1;
-		color: var(--ink-2);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		transition: background var(--duration-fast, 0.15s) var(--ease), color var(--duration-fast, 0.15s);
+		font-size: 12px;
 	}
-	.btn-group button:hover {
-		background: var(--panel-2);
-		color: var(--accent-ink);
-	}
-	.btn-group button.toggle-btn.active {
-		color: var(--accent);
-		background: var(--accent-soft);
-	}
+	.search-item:hover { background: #f1f5f9; }
+	.search-item .name { flex: 1; font-weight: 600; color: #0f172a; }
+	.search-item .meta { color: #64748b; }
 
-	/* ── Context HUD Card ── */
-	.context-hud {
-		position: absolute;
-		top: .75rem;
-		left: .75rem;
-		z-index: 10;
-		width: 18.5rem;
-		max-width: calc(100% - 1.5rem);
-		background: color-mix(in srgb, var(--panel) 90%, #fff);
-		border: 1px solid var(--line);
-		border-radius: var(--r-lg);
-		backdrop-filter: var(--glass-blur);
-		-webkit-backdrop-filter: var(--glass-blur);
-		box-shadow: var(--shadow-lg);
-		padding: .75rem .9rem;
-		display: flex;
-		flex-direction: column;
-		gap: .5rem;
-		transition: border-color var(--duration-fast, 0.15s), box-shadow var(--duration-fast, 0.15s);
-	}
-	.context-hud.has-focus {
-		border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-		box-shadow: 0 8px 24px rgba(156, 63, 90, .12), var(--shadow);
-	}
-
-	.hud-header {
-		display: flex;
-		flex-direction: column;
-		gap: .35rem;
-	}
-	.hud-title-row {
-		display: flex;
-		align-items: center;
-		gap: .45rem;
-	}
-	.hud-swatch {
-		width: .7rem;
-		height: .7rem;
-		border-radius: 50%;
-		flex: 0 0 auto;
-	}
-	.hud-title {
-		margin: 0;
-		font-size: var(--text-sm);
-		font-weight: 700;
-		color: var(--ink);
-		line-height: 1.25;
-		flex: 1 1 auto;
-		word-break: break-word;
-	}
-	.hud-close {
-		border: none;
-		background: none;
-		cursor: pointer;
-		color: var(--muted);
-		font-size: 1.1rem;
-		padding: 0 .2rem;
-		line-height: 1;
-		border-radius: var(--r);
-	}
-	.hud-close:hover {
-		color: var(--danger);
-	}
-
-	.hud-badges {
+	.district-pills {
 		display: flex;
 		flex-wrap: wrap;
-		gap: .3rem;
+		gap: 6px;
+		pointer-events: auto;
 	}
-	.hud-badge {
-		font-size: .68rem;
-		font-weight: 500;
-		padding: .15rem .45rem;
-		border-radius: 9999px;
-		background: var(--panel-2);
-		border: 1px solid var(--line);
-		color: var(--ink-2);
-	}
-	.hud-badge.group {
-		background: var(--accent-soft);
-		border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-		color: var(--accent-ink);
-		font-weight: 600;
-	}
-	.hud-badge.sub {
-		color: var(--muted);
-	}
-
-	.hud-neighbors {
-		display: flex;
-		flex-direction: column;
-		gap: .4rem;
-		border-top: 1px solid var(--line);
-		padding-top: .45rem;
-		max-height: 14rem;
-		overflow-y: auto;
-	}
-	.hud-section-label {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		font-size: .7rem;
-		font-weight: 600;
-		color: var(--muted);
-		text-transform: uppercase;
-		letter-spacing: .02em;
-	}
-	.hud-count {
-		color: var(--accent);
-		font-weight: 700;
-	}
-	.hud-empty {
-		margin: 0;
-		font-size: var(--text-xs);
-		color: var(--muted);
-	}
-
-	.neighbor-chips {
-		display: flex;
-		flex-wrap: wrap;
-		gap: .3rem;
-	}
-	.neighbor-chip {
+	.pill {
 		display: inline-flex;
 		align-items: center;
-		gap: .35rem;
-		padding: .25rem .5rem;
-		background: var(--panel);
-		border: 1px solid var(--line);
+		gap: 5px;
+		padding: 4px 10px;
+		border-radius: 999px;
+		border: 1px solid #cbd5e1;
+		background: rgba(255, 255, 255, 0.9);
+		font-size: 11.5px;
+		font-weight: 600;
+		color: #334155;
+		cursor: pointer;
+	}
+	.pill.on {
+		background: #0f172a;
+		color: #fff;
+		border-color: #0f172a;
+	}
+	.dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		flex-shrink: 0;
+	}
+
+	.hover-card {
+		position: absolute;
+		bottom: 58px;
+		left: 12px;
+		background: rgba(15, 23, 42, 0.92);
+		color: #f8fafc;
+		padding: 9px 12px;
+		border-radius: 10px;
+		font-size: 12px;
+		pointer-events: none;
+		z-index: 4;
+		max-width: 320px;
+	}
+	.hover-title { font-weight: 700; font-size: 13px; margin-bottom: 2px; }
+	.hover-meta { color: #cbd5e1; display: flex; gap: 6px; flex-wrap: wrap; }
+	.hover-hint { color: #86efac; font-size: 11px; margin-top: 4px; }
+
+	.hud-controls {
+		position: absolute;
+		bottom: 12px;
+		left: 12px;
+		display: flex;
+		gap: 6px;
+		z-index: 4;
+	}
+	.ctrl-btn {
+		padding: 6px 11px;
 		border-radius: 8px;
-		font: inherit;
-		font-size: .72rem;
-		color: var(--ink);
-		cursor: pointer;
-		text-align: left;
-		transition: all .12s var(--ease);
-	}
-	.neighbor-chip:hover {
-		background: var(--accent-soft);
-		border-color: var(--accent);
-		color: var(--accent-ink);
-		transform: translateY(-1px);
-	}
-	.chip-dot {
-		width: .45rem;
-		height: .45rem;
-		border-radius: 50%;
-		flex: 0 0 auto;
-	}
-	.chip-name {
+		border: 1px solid #cbd5e1;
+		background: rgba(255, 255, 255, 0.94);
+		color: #0f172a;
+		font-size: 12px;
 		font-weight: 600;
-	}
-	.chip-rel {
-		font-size: .65rem;
-		color: var(--muted);
-		background: var(--panel-2);
-		padding: .05rem .25rem;
-		border-radius: 4px;
-	}
-	.neighbor-chip:hover .chip-rel {
-		color: var(--accent-ink);
-		background: rgba(255, 255, 255, 0.7);
-	}
-
-	.hud-overview {
-		display: flex;
-		flex-direction: column;
-		gap: .5rem;
-	}
-	.overview-stats {
-		display: flex;
-		align-items: center;
-		gap: .9rem;
-	}
-	.stat-item {
-		display: flex;
-		flex-direction: column;
-	}
-	.stat-num {
-		font-size: var(--text-md, 1rem);
-		font-weight: 700;
-		color: var(--ink);
-	}
-	.stat-label {
-		font-size: .68rem;
-		color: var(--muted);
-		text-transform: uppercase;
-		letter-spacing: .02em;
-	}
-	.hud-tip {
-		margin: 0;
-		display: flex;
-		align-items: center;
-		gap: .35rem;
-		font-size: .72rem;
-		color: var(--muted);
-		line-height: 1.35;
-	}
-
-	/* ── Context Map (Minimap) ── */
-	.context-map-wrap {
-		position: absolute;
-		bottom: 2.2rem;
-		left: .75rem;
-		z-index: 10;
-		background: color-mix(in srgb, var(--panel) 92%, #fff);
-		border: 1px solid var(--line);
-		border-radius: var(--r);
-		backdrop-filter: var(--glass-blur);
-		-webkit-backdrop-filter: var(--glass-blur);
-		box-shadow: var(--shadow-lg);
-		padding: .45rem;
-		display: flex;
-		flex-direction: column;
-		gap: .25rem;
-	}
-	.context-map-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 0 .2rem;
-	}
-	.map-title {
-		display: flex;
-		align-items: center;
-		gap: .3rem;
-		font-size: .68rem;
-		font-weight: 600;
-		color: var(--muted);
-		text-transform: uppercase;
-		letter-spacing: .02em;
-	}
-	.mini-btn {
-		border: none;
-		background: none;
 		cursor: pointer;
-		font-size: .9rem;
-		line-height: 1;
-		color: var(--muted);
-		padding: 0 .15rem;
+		box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
 	}
-	.mini-btn:hover {
-		color: var(--ink);
-	}
-	.context-map-wrap canvas {
-		cursor: crosshair;
-		border-radius: 4px;
-		background: var(--panel-2);
-		border: 1px solid var(--line);
-	}
-	.map-hint {
-		font-size: .62rem;
-		color: var(--muted);
-		text-align: center;
+	.ctrl-btn.active {
+		background: #0f172a;
+		color: #fff;
+		border-color: #0f172a;
 	}
 
-	/* ── Legend ── */
-	.graph-legend {
+	.inspector {
 		position: absolute;
-		bottom: 0;
-		left: 0;
-		right: 0;
+		top: 12px;
+		right: 12px;
+		bottom: 12px;
+		width: 320px;
+		background: rgba(255, 255, 255, 0.97);
+		border: 1px solid #cbd5e1;
+		border-radius: 12px;
+		box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+		padding: 14px;
 		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: .3rem .9rem;
-		padding: .4rem .85rem;
-		border-top: 1px solid var(--line);
-		background: var(--panel);
-		backdrop-filter: var(--glass-blur);
-		-webkit-backdrop-filter: var(--glass-blur);
-		font-size: var(--text-xs);
-		color: var(--muted);
+		flex-direction: column;
+		gap: 12px;
+		overflow-y: auto;
 		z-index: 5;
 	}
-	.legend-item {
-		display: inline-flex;
+	.insp-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: 8px;
+	}
+	.insp-head h3 {
+		margin: 6px 0 0;
+		font-size: 16px;
+		line-height: 1.25;
+		color: #0f172a;
+		text-transform: capitalize;
+	}
+	.insp-badge {
+		display: inline-block;
+		font-size: 11px;
+		font-weight: 700;
+		padding: 2px 8px;
+		border-radius: 999px;
+		border: 1px solid;
+	}
+	.close-btn {
+		border: 0;
+		background: #f1f5f9;
+		width: 26px;
+		height: 26px;
+		border-radius: 999px;
+		font-size: 16px;
+		cursor: pointer;
+		color: #475569;
+		flex-shrink: 0;
+	}
+	.kpis {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 8px;
+	}
+	.kpi {
+		background: #f8fafc;
+		border: 1px solid #e2e8f0;
+		border-radius: 8px;
+		padding: 7px 8px;
+		text-align: center;
+	}
+	.kpi strong { display: block; font-size: 15px; color: #0f172a; }
+	.kpi span { font-size: 11px; color: #64748b; }
+
+	.insp-section h4 {
+		margin: 0 0 8px;
+		font-size: 12px;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: #475569;
+	}
+	.muted { font-size: 12px; color: #64748b; margin: 0; }
+	.doc-list {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.doc-card {
+		display: block;
+		padding: 8px 10px;
+		border-radius: 8px;
+		border: 1px solid #e2e8f0;
+		background: #f8fafc;
+		text-decoration: none;
+		color: inherit;
+	}
+	.doc-card:hover {
+		border-color: #6366f1;
+		background: #eef2ff;
+	}
+	.doc-title {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: #0f172a;
+		line-height: 1.3;
+	}
+	.doc-meta {
+		font-size: 11px;
+		color: #64748b;
+		margin-top: 3px;
+	}
+
+	.nbr-list {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+	.nbr-chip {
+		display: flex;
 		align-items: center;
-		gap: .35rem;
+		gap: 7px;
+		width: 100%;
+		padding: 6px 8px;
+		border-radius: 8px;
+		border: 1px solid #e2e8f0;
+		background: #fff;
+		cursor: pointer;
+		text-align: left;
+		font-size: 12px;
 	}
-	.swatch {
-		width: .55rem;
-		height: .55rem;
-		border-radius: 50%;
-		flex: 0 0 auto;
-	}
-	.legend-label {
-		font-size: .72rem;
-	}
+	.nbr-chip:hover { background: #f1f5f9; border-color: #94a3b8; }
+	.nbr-name { flex: 1; font-weight: 600; color: #0f172a; text-transform: capitalize; }
+	.nbr-rel { font-size: 10.5px; color: #64748b; }
 </style>

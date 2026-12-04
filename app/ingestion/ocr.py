@@ -123,7 +123,7 @@ def _vision_ocr_image(raw: bytes, media_type: str) -> str:
             if in_tok or out_tok:
                 from .. import nebius_budget, token_tracker
                 nebius_budget.record_cost(_VISION_VLM_MODEL, in_tok, out_tok)
-                token_tracker.record_tokens("reader", in_tok, out_tok, model=_VISION_VLM_MODEL)
+                token_tracker.record_tokens("ocr", in_tok, out_tok, model=_VISION_VLM_MODEL)
         except Exception as exc:
             logging.debug("Failed to record Nebius OCR usage: %s", exc)
         text = (resp.choices[0].message.content or "").strip()

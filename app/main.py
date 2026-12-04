@@ -1534,6 +1534,15 @@ def get_concept_graph(_admin: dict = Depends(auth.require_admin)) -> dict:
     return store.concept_graph()
 
 
+@app.get("/api/graph/concepts/{entity_id}/documents")
+def get_concept_documents(
+    entity_id: str,
+    _admin: dict = Depends(auth.require_admin),
+) -> dict:
+    """Return library documents mentioning the given concept entity."""
+    return {"entity_id": entity_id, "documents": store.concept_documents(entity_id)}
+
+
 _current_maintenance: dict | None = None
 _maintenance_lock = threading.Lock()
 _maintenance_stop_requested = False

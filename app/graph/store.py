@@ -1159,6 +1159,28 @@ def concept_graph(limit: int = 80) -> dict:
     return {"nodes": nodes, "edges": edges}
 
 
+def concept_documents(entity_id: str, limit: int = 30) -> list[dict]:
+    """Return all library documents mentioning a concept, ordered by mention count."""
+    with session() as s:
+        recs = s.run(
+            """
+            MATCH (d:Document)-[:HAS_CHUNK]->(c:Chunk)-[:MENTIONS]->(e:Entity {id: $id})
+            WITH d, count(DISTINCT c) AS mentions
+            ORDER BY mentions DESC, d.grade DESC, d.title
+            LIMIT $limit
+            RETURN d.id AS id,
+                   d.title AS title,
+                   d.grade AS grade,
+                   coalesce(d.folder_path, '') AS folder_path,
+                   coalesce(d.topics, []) AS topics,
+                   mentions
+            """,
+            id=entity_id,
+            limit=limit,
+        )
+        return [dict(r) for r in recs]
+
+
 def coverage() -> list[dict]:
     # "sources", not "documents" — same API-boundary-alias reasoning as
     # list_documents()/_CARD above (admin Library page's frozen layout).

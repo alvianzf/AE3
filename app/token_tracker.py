@@ -64,6 +64,12 @@ AGENT_METADATA: dict[str, dict[str, Any]] = {
         "default_provider": "anthropic",
         "icon": "check-circle",
     },
+    "ocr": {
+        "name": "Vision OCR",
+        "job": "Transcribes scanned pages, handwritten notes, charts, and pasted lab images",
+        "default_provider": "nebius",
+        "icon": "eye",
+    },
 }
 
 _INITIAL_SEEDS = {
@@ -104,9 +110,9 @@ _model_stats_loaded = False
 _MODEL_STATS_KEY = "token_tracker_model_stats"
 
 
-def _load_model_stats_locked() -> None:
+def _load_model_stats_locked(force_refresh: bool = False) -> None:
     global _model_stats_loaded
-    if _model_stats_loaded:
+    if _model_stats_loaded and not force_refresh:
         return
     _model_stats_loaded = True
     try:
@@ -116,9 +122,24 @@ def _load_model_stats_locked() -> None:
             parsed = json.loads(raw)
             if isinstance(parsed, dict):
                 for m, data in parsed.items():
-                    if isinstance(data, dict):
-                        data["roles"] = set(data.get("roles") or [])
+                    if not isinstance(data, dict):
+                        continue
+                    db_roles = set(data.get("roles") or [])
+                    existing = _model_stats.get(m)
+                    if existing is None:
+                        data["roles"] = db_roles
                         _model_stats[m] = data
+                    else:
+                        existing["roles"] = set(existing.get("roles") or []) | db_roles
+                        if (data.get("calls") or 0) > (existing.get("calls") or 0):
+                            for k in (
+                                "input_tokens", "output_tokens", "total_tokens",
+                                "calls", "cost_usd", "last_input_tokens",
+                                "last_output_tokens", "last_total_tokens",
+                                "last_cost_usd", "last_role", "last_used_ts",
+                            ):
+                                if k in data:
+                                    existing[k] = data[k]
     except Exception:
         pass
 
@@ -245,7 +266,7 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
     grand_cost = 0.0
 
     with _lock:
-        _load_model_stats_locked()
+        _load_model_stats_locked(force_refresh=True)
         current_stats = {r: dict(data) for r, data in _stats.items()}
         current_models = {
             m: {**data, "roles": sorted(data["roles"])}
@@ -264,6 +285,17 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
         health_info = ai_team_health.get(role_key, {})
         if not active_model:
             active_model = health_info.get("model")
+        if not active_model and role_key == "ocr":
+            try:
+                from app.ingestion.ocr import _VISION_VLM_MODEL
+                if cfg.nebius_api_key:
+                    active_model = _VISION_VLM_MODEL
+                elif cfg.anthropic_api_key:
+                    active_model = _ANTHROPIC_MODELS.get(Role.READER, "claude-sonnet-4-5")
+                else:
+                    active_model = _VISION_VLM_MODEL
+            except Exception:
+                active_model = "nvidia/Nemotron-3.5-Super-VL"
         if not active_model and role_enum:
             try:
                 active_model = get_llm_client(role_enum).model
@@ -278,6 +310,8 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
         # Resolve active provider:
         if role_key == "embedder":
             active_provider = "Nebius" if cfg.nebius_api_key else "Local CPU"
+        elif role_key == "ocr":
+            active_provider = "Nebius" if (cfg.nebius_api_key or "nemotron" in (active_model or "").lower() or "qwen" in (active_model or "").lower()) else "Anthropic"
         elif provider == "anthropic":
             active_provider = "Anthropic"
         else:
@@ -362,6 +396,26 @@ def get_agent_models_and_tokens(health_checks: dict[str, Any] | None = None) -> 
             current_models[m]["total_tokens"] += s_tot
             current_models[m]["calls"] += s_calls
             current_models[m]["cost_usd"] += s_cost
+
+    # Include all catalog / historical models from PRICING_PER_1M_TOKENS so past
+    # or one-time-use models remain visible in Cost & Token Breakdown by Model.
+    for m in PRICING_PER_1M_TOKENS:
+        if m not in current_models:
+            current_models[m] = {
+                "model": m,
+                "roles": [],
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "calls": 0,
+                "cost_usd": 0.0,
+                "last_input_tokens": 0,
+                "last_output_tokens": 0,
+                "last_total_tokens": 0,
+                "last_cost_usd": 0.0,
+                "last_role": "",
+                "last_used_ts": 0.0,
+            }
 
     models_out: list[dict[str, Any]] = []
     for m, ms in current_models.items():
