@@ -12,6 +12,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { renderAnswerHtml, resolveCitationsForDocument } from '$lib/markdown';
+	import { formatClientRecordMarkdown } from '$lib/recordFormat';
 	import { fuzzyMatch } from '$lib/fuzzy';
 	import ImagePreviewStrip from '$lib/components/ImagePreviewStrip.svelte';
 	import { extractPastedImages, readImageFiles } from '$lib/imagePaste';
@@ -1192,7 +1193,7 @@
 											<Chip tone="neutral">{entry.kind}</Chip>
 											<span class="hint">{(entry.recorded_at ?? entry.created_at ?? '').slice(0, 10)}</span>
 										</div>
-										<div class="rec-md answer">{@html renderAnswerHtml(entry.file?.ai_summary || entry.summary || entry.content || '')}</div>
+										<div class="rec-md answer">{@html renderAnswerHtml(formatClientRecordMarkdown(entry.file?.ai_summary || entry.summary || entry.content || ''))}</div>
 									</li>
 								{/each}
 							</ul>
@@ -1299,8 +1300,9 @@
 	.rec-row-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: .25rem; }
 	.rec-kind { font-size: var(--text-xs); font-weight: 700; color: var(--accent-ink); display: block; margin-bottom: .15rem; }
 	.rec-text { margin: 0; font-size: var(--text-xs); color: var(--ink); line-height: 1.45; white-space: pre-wrap; }
-	.rec-md { font-size: var(--text-xs); color: var(--ink); line-height: 1.45; min-width: 0; }
-	.rec-md :global(p) { margin: .2rem 0; }
+	.rec-md { font-size: var(--text-xs); color: var(--ink); line-height: 1.5; min-width: 0; }
+	.rec-md :global(h4) { font-size: 12px; font-weight: 700; color: var(--ink); margin: .45rem 0 .2rem; }
+	.rec-md :global(p) { margin: .3rem 0; }
 	.rec-md :global(ul), .rec-md :global(ol) { margin: .25rem 0; padding-left: 1.15rem; }
 	.rec-md :global(table) {
 		display: block; overflow-x: auto; max-width: 100%; border-collapse: collapse;
