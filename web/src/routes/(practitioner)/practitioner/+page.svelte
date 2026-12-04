@@ -18,7 +18,7 @@
 		return [
 			{ label: 'Consults logged', value: data.recentSessions?.length ?? 0, icon: 'message', href: '/practitioner/consult' },
 			{ label: 'Active clients', value: data.clients?.length ?? 0, icon: 'users', href: '/practitioner/clients' },
-			{ label: 'Unviewed intake', value: intake, icon: 'clipboard', href: '/practitioner/clients', warn: intake > 0 }
+			{ label: 'Unviewed intake', value: intake, icon: 'clipboard', href: intake > 0 ? '/practitioner/clients?filter=intake' : '/practitioner/clients', warn: intake > 0 }
 			// "New contacts" tile removed alongside the Contacts nav item
 			// (2026-11-26) — no email client wired up yet to act on one.
 		];
@@ -48,7 +48,7 @@
 			<div class="head-actions">
 				{#if isPro}
 					<Button variant="filled" href="/practitioner/consult"><Icon name="message" size={15} />Start consult</Button>
-					<Button variant="outlined" href="/practitioner/clients"><Icon name="plus" size={15} />Add client</Button>
+					<Button variant="outlined" href="/practitioner/clients?new=1"><Icon name="plus" size={15} />Add client</Button>
 				{:else}
 					<Button variant="filled" href="/practitioner/upgrade"><Icon name="star" size={15} />Upgrade to Pro</Button>
 					<Button variant="outlined" href="/practitioner/profile"><Icon name="settings" size={15} />Open profile</Button>

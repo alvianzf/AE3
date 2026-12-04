@@ -16,6 +16,7 @@
 	import ImagePreviewStrip from '$lib/components/ImagePreviewStrip.svelte';
 	import { extractPastedImages, readImageFiles } from '$lib/imagePaste';
 	import DocumentPane from '$lib/components/consult/DocumentPane.svelte';
+	import Dialog from '$lib/components/Dialog.svelte';
 
 	let { data } = $props();
 
@@ -58,6 +59,30 @@
 		)
 	);
 	const selectedClient = $derived((data.clients ?? []).find((c: any) => c.id === clientId));
+
+	let quickEntryOpen = $state(false);
+	let quickEntryKind = $state('lab');
+	let quickEntryContent = $state('');
+	let savingQuickEntry = $state(false);
+
+	async function saveQuickEntry(e: Event) {
+		e.preventDefault();
+		if (!clientId || !quickEntryContent.trim()) return;
+		savingQuickEntry = true;
+		try {
+			await post(fetch, `/me/clients/${clientId}/entries`, {
+				kind: quickEntryKind,
+				content: quickEntryContent.trim()
+			});
+			toast('Added to client record.');
+			quickEntryContent = '';
+			quickEntryOpen = false;
+		} catch (err: any) {
+			toast(err?.message || 'Failed to add entry', 'alert');
+		} finally {
+			savingQuickEntry = false;
+		}
+	}
 
 	// The session this conversation continues — kept so a second "Ask"
 	// actually carries the first question's context forward instead of
@@ -873,7 +898,12 @@
 				<!-- Conditions/medications/labs shape every answer this pipeline
 				     gives (app/patient/context.py) but are edited on the client's
 				     own page, not here — this is a jump-to, not a duplicate form. -->
-				<a class="record-link" href="/practitioner/clients/{selectedClient.id}">Edit client record →</a>
+				<div class="widget-actions">
+					<button type="button" class="quick-entry-btn" onclick={() => (quickEntryOpen = true)}>
+						<Icon name="plus" size={13} /> Add Lab / Note
+					</button>
+					<a class="record-link" href="/practitioner/clients/{selectedClient.id}">Edit client record →</a>
+				</div>
 			</div>
 		{/if}
 	</aside>
@@ -886,7 +916,20 @@
 				<div class="empty-state">
 					<Icon name="users" size={28} />
 					<p>Pick a client to continue</p>
-					<p class="hint">Choose one from the list on the left to start or resume a consultation.</p>
+					<p class="hint">Click a client below to start or resume a consultation in 1 click.</p>
+					{#if (data.clients ?? []).length > 0}
+						<div class="quick-clients">
+							{#each (data.clients ?? []).slice(0, 8) as c (c.id)}
+								<button type="button" class="quick-client-card" onclick={() => selectClient(c.id)}>
+									<span class="qc-avatar">{(c.name ?? '?').charAt(0)}</span>
+									<span class="qc-info">
+										<strong>{c.name}</strong>
+										<span>{c.email || 'No email'}</span>
+									</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			{:else}
 				{#if loadingSummary}
@@ -1093,6 +1136,33 @@
 	</aside>
 </div>
 
+<Dialog bind:open={quickEntryOpen} title="Add to {selectedClient?.name ?? 'client'}'s record">
+	<form onsubmit={saveQuickEntry} class="quick-entry-form">
+		<label class="qe-label">
+			<span>Entry type</span>
+			<select bind:value={quickEntryKind}>
+				<option value="lab">Lab / Biomarker</option>
+				<option value="condition">Condition</option>
+				<option value="medication">Medication / Supplement</option>
+				<option value="note">Clinical Note</option>
+			</select>
+		</label>
+		<label class="qe-label">
+			<span>Details</span>
+			<textarea
+				rows="3"
+				bind:value={quickEntryContent}
+				placeholder="e.g. Ferritin 18 ng/mL, TSH 3.8 mIU/L"
+				required
+			></textarea>
+		</label>
+	</form>
+	{#snippet footer()}
+		<Button variant="ghost" onclick={() => (quickEntryOpen = false)}>Cancel</Button>
+		<Button variant="filled" onclick={saveQuickEntry} loading={savingQuickEntry}>Save to record</Button>
+	{/snippet}
+</Dialog>
+
 <style>
 	/* Consult Draft Editor: a third column, the document pane, alongside
 	   the pre-existing sidebar + chat. 230px / flexible / 420px, same
@@ -1100,6 +1170,36 @@
 	.chat-shell {
 		display: grid; grid-template-columns: 230px minmax(0, 1fr) minmax(0, 420px); gap: var(--space-5);
 		height: calc(100dvh - var(--space-6) * 2);
+	}
+	.widget-actions { display: flex; flex-direction: column; gap: .45rem; margin-top: .55rem; }
+	.quick-entry-btn {
+		display: inline-flex; align-items: center; gap: .35rem; padding: .38rem .65rem;
+		border-radius: 7px; border: 1px solid var(--line); background: var(--panel);
+		color: var(--ink); font-size: var(--text-xs); font-weight: 600; cursor: pointer;
+	}
+	.quick-entry-btn:hover { border-color: var(--accent-ink); color: var(--accent-ink); }
+	.quick-clients {
+		display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+		gap: .55rem; width: 100%; max-width: 520px; margin-top: .85rem;
+	}
+	.quick-client-card {
+		display: flex; align-items: center; gap: .6rem; padding: .6rem .75rem;
+		border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
+		cursor: pointer; text-align: left; transition: border-color .12s, background .12s;
+	}
+	.quick-client-card:hover { border-color: var(--accent-ink); background: var(--panel-2); }
+	.qc-avatar {
+		width: 30px; height: 30px; border-radius: 999px; background: var(--accent-soft, #eef2ff);
+		color: var(--accent-ink); font-weight: 700; display: grid; place-items: center; flex-shrink: 0;
+	}
+	.qc-info { display: flex; flex-direction: column; min-width: 0; }
+	.qc-info strong { font-size: var(--text-sm); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.qc-info span { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.quick-entry-form { display: flex; flex-direction: column; gap: .8rem; }
+	.qe-label { display: flex; flex-direction: column; gap: .3rem; font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
+	.qe-label select, .qe-label textarea {
+		font: inherit; font-weight: 400; padding: .5rem .65rem; border-radius: 8px;
+		border: 1px solid var(--line); background: var(--panel); color: var(--ink);
 	}
 	/* Focus mode: sessions + chat collapse to make room for a long client
 	   report — kept in the DOM (not unmounted) so chat state survives
