@@ -230,10 +230,12 @@
 			colsPerDistrict.set(k, { cols, rows });
 		}
 
-		// Arrange districts in a 3-column urban grid with 2-tile avenues between blocks
+		// Arrange districts in a 3-column urban grid with wide avenues between blocks
+		// and generous courtyard spacing (STEP) between buildings inside each cluster.
 		const blocks: DistrictBlock[] = [];
 		const buildings: CityBuilding[] = [];
-		const GAP = 2.2;
+		const STEP = 1.45;
+		const GAP = 4.2;
 		const gridCols = nonEmpty.length <= 2 ? nonEmpty.length : 3;
 
 		let rowY = 0;
@@ -267,26 +269,28 @@
 					buildings.push({
 						node: n,
 						district: k,
-						gx: curX + slot.c,
-						gy: rowY + slot.r,
+						gx: curX + slot.c * STEP,
+						gy: rowY + slot.r * STEP,
 						heightPx,
 						floors,
 						footprint
 					});
 				});
 
+				const spanX = (dim.cols - 1) * STEP;
+				const spanY = (dim.rows - 1) * STEP;
 				blocks.push({
 					key: k,
 					meta: DISTRICTS[k],
-					minX: curX - 0.65,
-					maxX: curX + dim.cols - 0.35,
-					minY: rowY - 0.65,
-					maxY: rowY + dim.rows - 0.35,
+					minX: curX - 0.85,
+					maxX: curX + spanX + 0.85,
+					minY: rowY - 0.85,
+					maxY: rowY + spanY + 0.85,
 					count: list.length
 				});
-				curX += dim.cols + GAP;
+				curX += spanX + GAP;
 			}
-			rowY += maxRowH + GAP;
+			rowY += (maxRowH - 1) * STEP + GAP;
 		}
 
 		// Compute city center in grid coordinates for clean 90-degree rotation
