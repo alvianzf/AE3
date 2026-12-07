@@ -1,128 +1,87 @@
-# Clinic
+# Functional Health Collab
 
-### An AI assistant your practitioners can actually trust — because it can't say anything you didn't teach it.
+### A clinical knowledge & GraphRAG platform practitioners can actually trust — grounded strictly in your curated library.
 
-Every other clinical AI tool asks you to trust a black box trained on the
-open internet. Clinic doesn't. It answers a practitioner's question using
-**only** the knowledge library your clinic curates and grades — and every
-answer ships with the receipts: which source, which page, checked by a
-second, independent AI before a practitioner ever sees it.
+**Live:** [functionalhealthcollab.com](https://functionalhealthcollab.com)
 
-**Live right now:** [functionalhealthcollab.com](https://functionalhealthcollab.com)
+Functional Health Collab is a full-stack clinical knowledge library, practitioner workspace, and GraphRAG assistant built with **FastAPI**, **SvelteKit**, **PostgreSQL + pgvector**, and **Neo4j**. It answers practitioner questions using **only** the sources your team uploads, grades, and approves — with inline passage citations and automated claim verification before a practitioner sees an answer.
 
 ---
 
-## The problem with "just use ChatGPT"
+## What is inside the project
 
-A generic AI answers a clinical question from whatever it happened to
-absorb during training — no way to know if that's current, sourced, safe,
-or even relevant to how *your* clinic actually practices. There's nothing
-to check it against, and nothing stopping it from sounding just as
-confident when it's wrong.
+### Architecture & Stack
+- **Backend (`app/`)**: Python / FastAPI (`app/main.py`) with session auth (`app/auth.py`), Stripe billing (`app/billing.py`), Nebius budget & token tracking (`app/nebius_budget.py`, `app/token_tracker.py`), and multi-provider LLM clients (`app/clients/`).
+- **Databases**:
+  - **PostgreSQL + `pgvector`** (`app/db.py`, `app/core_store.py`, `app/retrieval/pgvector_store.py`): Core application state, staged sources, ingestion job queue, full-text + vector chunk search, and per-practitioner isolated vault schemas (`app/vault.py`).
+  - **Neo4j** (`app/graph/store.py`): Document → Chunk → Entity knowledge graph for multi-hop graph traversal and Personalized PageRank.
+- **Frontend (`web/`)**: SvelteKit application with separate route groups for:
+  - `(admin)` — Library management, staging/ingestion queue, source grading, and system settings
+  - `(practitioner)` — Patient charts, consult workspaces, clinical state tracking, and library Q&A
+  - `(public)` & `intake/` — Public site, practitioner directory, and no-login client intake questionnaires
 
-That's not a tool a practitioner can put their name behind.
+### Ingestion & Hybrid OCR Pipeline (`app/ingestion/`)
+- **Staged Promotion Queue (`queue.py`)**: Concurrency-bounded `asyncio.Queue` worker pool backed by `ingestion_jobs` in Postgres.
+- **Hybrid Two-Tier Parallel OCR (`ocr.py`)**: Rich text-layer PDFs pass through at zero OCR cost; scanned, watermarked, or chart/diagram-heavy pages are rasterized on the main thread and OCR'd concurrently (`ThreadPoolExecutor`, 6 workers) via Tier 1 local CPU OCR (`rapidocr_onnxruntime` / `pytesseract`) or Tier 2 Vision VLM (Anthropic Claude Vision with automatic credit-exhaustion fallback to Nebius `nvidia/Nemotron-3.5-Super-VL`).
+- **Source Card & Graph Extraction (`pipeline.py`)**:
+  - `read_source()` samples start, middle, and end of long documents to generate title, summary, topics, `doc_type`, and reliability grade (`1–10`), with post-processing to prevent clinical tag leakage onto marketing/admin documents.
+  - Chunks are embedded, mirrored to `pgvector`, and processed in parallel for Neo4j entity/relationship extraction.
 
-## What Clinic does instead
+### Retrieval & Verification Pipeline (`app/retrieval/`, `app/reasoning/`)
+- **Multi-mode Retrieval**:
+  - **General lookup (`general_lookup.py`)**: `pgvector` semantic + Postgres full-text search, Reciprocal Rank Fusion (`fusion.py`), and cross-encoder / LLM reranking.
+  - **Deep research (`traversal.py`, `ppr.py`)**: Seed search + HippoRAG 2 Personalized PageRank over `Chunk <-> Entity <-> Chunk` subgraphs + LLM-judged graph traversal.
+  - **Agentic retrieval (`agentic.py`)**: Iterative multi-step search and synthesis.
+- **Grounded Reasoning & Verification (`reasoner.py`, `llm_checker.py`, `citation_gate.py`)**:
+  - Answers cite specific sources and passages inline, filtered in real time by the practitioner's reliability-grade threshold.
+  - Every draft passes through automated verification (`HHEM` classifier / LLM checker and citation gate) to flag unsupported claims.
 
-You upload the sources your clinic actually trusts — protocols,
-guidelines, internal notes, anything. Clinic reads each one, grades it,
-and adds it to a living library. When a practitioner asks a question
-during a consult, an AI team goes to work — and never once reaches
-outside that library for an answer.
+---
 
-### 🧠 Trained on what you teach it
-Nothing reaches an answer that isn't in your library. There's no fallback
-to whatever the underlying model absorbed during training — if your
-clinic hasn't uploaded it, graded it, and let it into the library, the AI
-can't see it, let alone cite it.
-
-### 📎 Every claim is cited
-Every sentence in an answer traces back to a specific source and page.
-Click a citation and you land on the exact passage it came from — not a
-document-level "trust me," a line you can actually go read.
-
-### 🔍 An independent check challenges every answer
-A second, separate AI re-reads the draft answer against its cited sources
-before a practitioner ever sees it — the same "don't grade your own
-homework" principle a second reviewer gives you, run automatically on
-every single answer, and it says so explicitly when it can't confirm a
-claim rather than staying quiet about it.
-
-### 🎚️ You decide what it's allowed to use
-Every source carries a reliability grade, and a slider controls the bar
-in real time. Drop it and a lower-confidence source becomes reachable for
-that question; raise it and the AI loses access to anything below the
-line — your clinic's judgment call, adjustable per question, not a fixed
-setting buried in an admin panel.
-
-### 🩺 It remembers
-A consult summary saves straight into the patient record with one click —
-nothing a practitioner explained in one visit has to be re-explained by
-the client, or re-derived by the practitioner, at the next one.
-
-### 🗂️ A full paper trail
-Every ingest, every regrade, every question asked — logged, so when
-someone needs to know exactly what the AI was shown before it answered a
-specific question, that's a lookup, not a reconstruction.
-
-## Six purpose-picked models, not one black box
-
-Every role on the AI team runs on the model actually suited to that job —
-not one vendor's model wearing six different hats, and not a mystery
-pipeline stitched together from whatever was cheapest that week.
-
-| Role | Job |
-|---|---|
-| **Reader** | Reads a new source, writes its title, summary, topics, and a suggested reliability grade |
-| **Graph-builder** ("The Cartographer") | Pulls the medical concepts out of a document and links them, so related material across the library can find each other |
-| **Embedder** ("The Indexer") | Embeds knowledge-base chunks for future semantic recall |
-| **Retrieval planner** ("The Librarian") | Decides which sources are worth opening for a given question — never told the grade, so relevance and trust stay separate |
-| **Reasoner** ("The Specialist") | Writes the grounded answer, citing every claim back to its source |
-| **Checker** | Verifies every sentence of the draft against its cited sources — a dedicated anti-hallucination classifier, not a chat model asked to grade its own kind's work |
-
-## How a question becomes a trustworthy answer
+## End-to-end flow
 
 ```mermaid
 flowchart LR
     subgraph ingest["Ingestion (once per source)"]
         direction LR
-        U["Upload / paste\n(+ parallel Vision OCR for scans/charts)"] --> R["Reader\ntitles, grades, tags"] --> C["Chunk"] --> E["Indexer\n(Embedder)"] & G["Cartographer\n(Graph-builder)\nentities + relationships"]
+        U["Upload / scrape\n(+ parallel Hybrid Vision OCR)"] --> R["Reader\ntitles, grades, tags"] --> C["Chunk + contextualize"] --> E["Embedder\n(pgvector + Neo4j)"] & G["Graph-builder\nentities + relationships"]
     end
-    E --> N[("Neo4j\nDocument → Chunk → Entity")]
-    G --> N
+    E --> DB[("PostgreSQL + pgvector\n& Neo4j Graph")]
+    G --> DB
 
-    subgraph answer["Every question"]
+    subgraph answer["Every practitioner question"]
         direction LR
-        Q["Clinician asks"] --> S["Librarian\n(Answer Engine)\nseed search"] --> T["Graph traversal\n(Librarian, LLM-judged, hop by hop)"] --> W["Specialist\n(Reasoner)\nwrites cited answer"] --> H["Checker\nHHEM anti-hallucination scoring"] --> A["Answer + citations\n+ unsupported-claim flags"]
+        Q["Question +\ngrade threshold"] --> S["Retrieval\n(pgvector / PPR / traversal)"] --> W["Reasoner\nwrites cited answer"] --> H["Checker + Citation Gate\nverifies claims"] --> A["Answer + inline citations\n+ unsupported-claim flags"]
     end
-    N --> S
+    DB --> S
 ```
 
-A full diagram of both pipelines, plus the graph schema they read and write,
-is in [`clinic-rag-pipeline.pdf`](clinic-rag-pipeline.pdf). For the wider
-picture — every building block, the AI team, and how they all connect —
-see [`clinic-big-picture.pdf`](clinic-big-picture.pdf).
+---
 
-## See it for yourself — a 5-minute walkthrough
+## Six purpose-picked AI roles
 
-1. **Admin uploads a source.** Watch the Reader title it, summarize it, tag
-   it, and suggest a grade — automatically.
-2. **Upload a second, weaker source** on the same topic. The Reader grades
-   it low, on its own judgment.
-3. **A practitioner asks a real clinical question.** The answer comes back
-   with inline citations — click one, jump to the exact passage it came
-   from.
-4. **Ask something the weak source overreaches on.** At a high grade bar,
-   it's invisible to the AI. Drag the reliability slider down, ask again —
-   now the AI can see it, and openly says so while weighing it against the
-   stronger source.
-5. **Save the session.** It's now part of the patient's record for next time.
+Each role is independently configurable via environment variables (`app/config.py`):
 
-That's the whole pitch, live, in under five minutes.
+| Role | Job |
+|---|---|
+| **Reader** | Summarizes, tags, classifies (`doc_type`), and suggests a reliability grade (`1–10`) for new sources |
+| **Graph-builder** | Extracts clinical entities and relationships per chunk into Neo4j |
+| **Embedder** | Generates dense embeddings for `pgvector` and Neo4j chunk recall |
+| **Answer Engine (Retrieval)** | Decomposes queries, reranks candidates, and judges graph traversal hops |
+| **Reasoner** | Synthesizes grounded, inline-cited clinical answers and consult summaries |
+| **Checker** | Independently verifies draft claims against cited passages (`HHEM` classifier / LLM checker) |
 
-## Want the engineering detail?
+---
 
-This README is intentionally the pitch, not the manual. For the real
-technical documentation — architecture, data model, API, security,
-deployment — see [`specs/`](specs/README.md) (versioned, and it says
-what's actually built vs. proposed) and [`DEPLOY.md`](DEPLOY.md).
+## Repository layout
+
+```text
+app/            FastAPI backend, ingestion, retrieval, reasoning, Postgres/Neo4j stores
+web/            SvelteKit frontend (admin, practitioner, public, intake)
+tests/          Unit and integration test suites
+scripts/        Migration, evaluation, and VPS operational scripts
+specs/          Living domain specifications and CHANGELOG.md
+DEPLOY.md       Production deployment, systemd, Nginx, and database runbook
+```
+
+For full technical architecture, API endpoints, data models, and deployment instructions, see [`specs/`](specs/README.md) and [`DEPLOY.md`](DEPLOY.md).
