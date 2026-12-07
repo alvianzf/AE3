@@ -86,7 +86,7 @@ pipeline stitched together from whatever was cheapest that week.
 flowchart LR
     subgraph ingest["Ingestion (once per source)"]
         direction LR
-        U["Upload / paste"] --> R["Reader\ntitles, grades, tags"] --> C["Chunk"] --> E["Indexer\n(Embedder)"] & G["Cartographer\n(Graph-builder)\nentities + relationships"]
+        U["Upload / paste\n(+ parallel Vision OCR for scans/charts)"] --> R["Reader\ntitles, grades, tags"] --> C["Chunk"] --> E["Indexer\n(Embedder)"] & G["Cartographer\n(Graph-builder)\nentities + relationships"]
     end
     E --> N[("Neo4j\nDocument → Chunk → Entity")]
     G --> N
