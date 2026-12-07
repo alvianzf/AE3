@@ -11,8 +11,10 @@ Tier 2 (Vision-Language Model): Anthropic Claude Vision (when `ANTHROPIC_API_KEY
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import io
 import logging
+import threading
 
 from ..clients.anthropic_client import AnthropicLLMClient
 from ..clients.llm_client import Role, _ANTHROPIC_MODELS
@@ -34,20 +36,38 @@ OCR_SYSTEM = (
 )
 
 _VISION_VLM_MODEL = "nvidia/Nemotron-3.5-Super-VL"
+_OCR_MAX_WORKERS = 6
+_OCR_TIMEOUT_SECONDS = 60.0
 _client: AnthropicLLMClient | None = None
+_nebius_client = None
 _rapid_ocr_engine = None
 _anthropic_exhausted = False
+_state_lock = threading.Lock()
 
 
 def _get_client() -> AnthropicLLMClient:
     global _client
-    if _client is None:
-        if not cfg.anthropic_api_key:
-            raise ValueError(
-                "Anthropic Vision requires ANTHROPIC_API_KEY."
+    with _state_lock:
+        if _client is None:
+            if not cfg.anthropic_api_key:
+                raise ValueError(
+                    "Anthropic Vision requires ANTHROPIC_API_KEY."
+                )
+            _client = AnthropicLLMClient(Role.READER, _ANTHROPIC_MODELS[Role.READER])
+        return _client
+
+
+def _get_nebius_client():
+    global _nebius_client
+    with _state_lock:
+        if _nebius_client is None:
+            from openai import OpenAI
+            _nebius_client = OpenAI(
+                api_key=cfg.nebius_api_key,
+                base_url=cfg.nebius_base_url,
+                timeout=_OCR_TIMEOUT_SECONDS,
             )
-        _client = AnthropicLLMClient(Role.READER, _ANTHROPIC_MODELS[Role.READER])
-    return _client
+        return _nebius_client
 
 
 def _local_ocr_image(raw: bytes) -> str | None:
@@ -100,8 +120,7 @@ def _vision_ocr_image(raw: bytes, media_type: str) -> str:
             logging.warning("Anthropic Vision OCR failed (%s); falling back to Nebius %s", exc, _VISION_VLM_MODEL)
 
     if cfg.nebius_api_key:
-        from openai import OpenAI
-        client = OpenAI(api_key=cfg.nebius_api_key, base_url=cfg.nebius_base_url)
+        client = _get_nebius_client()
         resp = client.chat.completions.create(
             model=_VISION_VLM_MODEL,
             messages=[
@@ -156,18 +175,38 @@ def ocr_image(raw: bytes, media_type: str, prefer_local: bool = False) -> str:
         raise
 
 
+def _run_ocr_jobs(jobs: list[tuple[bytes, bool]]) -> list[str]:
+    """Run (png_bytes, prefer_local) OCR jobs with bounded parallelism, preserving order."""
+    if not jobs:
+        return []
+    if len(jobs) == 1:
+        png_bytes, prefer_local = jobs[0]
+        return [ocr_image(png_bytes, "image/png", prefer_local=prefer_local)]
+    workers = min(_OCR_MAX_WORKERS, len(jobs))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [
+            pool.submit(ocr_image, png_bytes, "image/png", prefer_local=prefer_local)
+            for png_bytes, prefer_local in jobs
+        ]
+        return [f.result() for f in futures]
+
+
 def ocr_scanned_pdf(raw: bytes) -> list[tuple[int, str]]:
     """Rasterize every page of a scanned PDF and OCR it via Hybrid OCR."""
     import fitz  # PyMuPDF
 
     doc = fitz.open(stream=raw, filetype="pdf")
     try:
-        return [
-            (i + 1, ocr_image(page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0)).tobytes("png"), "image/png"))
-            for i, page in enumerate(doc)
+        # Rasterize on the main thread (PyMuPDF docs aren't thread-safe),
+        # then fan out the network/OCR calls across a bounded pool.
+        jobs = [
+            (page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0)).tobytes("png"), False)
+            for page in doc
         ]
     finally:
         doc.close()
+    texts = _run_ocr_jobs(jobs)
+    return [(i + 1, text) for i, text in enumerate(texts)]
 
 
 def ocr_sparse_or_visual_pages(
@@ -182,7 +221,10 @@ def ocr_sparse_or_visual_pages(
     import fitz  # PyMuPDF
 
     doc = fitz.open(stream=raw, filetype="pdf")
-    out: list[tuple[int, str]] = []
+    out: list[tuple[int, str] | None] = []
+    pending_indices: list[int] = []
+    pending_meta: list[tuple[int, str, str]] = []
+    pending_jobs: list[tuple[bytes, bool]] = []
     try:
         for i, page in enumerate(doc):
             page_no = i + 1
@@ -196,12 +238,20 @@ def ocr_sparse_or_visual_pages(
 
             png_bytes = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0)).tobytes("png")
             # Visual/chart pages need Vision VLM; pure sparse text can try local OCR first
-            ocr_text = ocr_image(png_bytes, "image/png", prefer_local=not has_images)
-            if ocr_text and stripped and ocr_text not in stripped:
-                merged = f"{stripped}\n\n{ocr_text}"
-            else:
-                merged = ocr_text or base_text
-            out.append((page_no, merged))
-        return out
+            pending_indices.append(len(out))
+            pending_meta.append((page_no, base_text, stripped))
+            pending_jobs.append((png_bytes, not has_images))
+            out.append(None)
     finally:
         doc.close()
+
+    for idx, (page_no, base_text, stripped), ocr_text in zip(
+        pending_indices, pending_meta, _run_ocr_jobs(pending_jobs)
+    ):
+        if ocr_text and stripped and ocr_text not in stripped:
+            merged = f"{stripped}\n\n{ocr_text}"
+        else:
+            merged = ocr_text or base_text
+        out[idx] = (page_no, merged)
+
+    return [item for item in out if item is not None]

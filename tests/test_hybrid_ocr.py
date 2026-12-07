@@ -62,6 +62,29 @@ class HybridOcrTests(unittest.TestCase):
         self.assertIn("Cortisol 18 ng/mg, 16-OH-E1 elevated", merged)
         m_ocr.assert_called_once_with(b"pngdata", "image/png", prefer_local=False)
 
+    def test_parallel_ocr_preserves_page_order(self):
+        pages = []
+        for idx in range(4):
+            p = MagicMock()
+            p.get_images.return_value = [("img",)]
+            p.get_pixmap.return_value.tobytes.return_value = f"png-{idx}".encode()
+            pages.append(p)
+
+        fake_doc = MagicMock()
+        fake_doc.__iter__.return_value = iter(pages)
+
+        def _fake_ocr(png_bytes, media_type, prefer_local=False):
+            return f"text-{png_bytes.decode()}"
+
+        with patch("fitz.open", return_value=fake_doc), \
+             patch("app.ingestion.ocr.ocr_image", side_effect=_fake_ocr):
+            result = ocr.ocr_scanned_pdf(b"%PDF-fake")
+
+        self.assertEqual(
+            result,
+            [(1, "text-png-0"), (2, "text-png-1"), (3, "text-png-2"), (4, "text-png-3")],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
