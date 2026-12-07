@@ -231,15 +231,15 @@ def read_source(text: str, filename: str, kind: str, origin: str,
         f"Filename: {filename}\nKind: {kind}\nStated origin: {origin}\n\n"
         f"Source text:\n---\n{_reader_sample(text)}\n---"
     )
-    # max_tokens=2_000, not chat_json()'s 20_000 default: READER_SCHEMA's
-    # output (a title, 2-3 sentence summary, up to 4 topics, a grade) never
-    # needs anywhere near that, and the default reserving 20_000 output
-    # tokens on top of a large source's real input was enough on its own to
-    # exceed the dedicated Reader deployment's 40_960 total-token ceiling —
-    # a real BadRequestError hit live on a real staged document (~21K input
-    # tokens), not a hypothetical.
+    # max_tokens=10_000, not chat_json()'s 20_000 default: READER_SCHEMA's
+    # output (a title, 2-3 sentence summary, up to 4 topics, a grade) is small,
+    # and _reader_sample() caps the prompt around ~11K tokens so 10_000 leaves
+    # plenty of headroom under a 40_960 total-token ceiling. At the same time,
+    # 2_000 was too tight for reasoning models like zai-org/GLM-5.3-Flash that
+    # ignore NO_THINKING and spend ~4K+ reasoning_tokens before emitting JSON
+    # (found live: 2_000 hit finish_reason='length' with empty content='').
     card, _usage = get_client(Role.READER).chat_json(
-        READER_SYSTEM, prompt, READER_SCHEMA, max_tokens=2_000, extra_body=NO_THINKING)
+        READER_SYSTEM, prompt, READER_SCHEMA, max_tokens=10_000, extra_body=NO_THINKING)
     card["suggested_grade"] = max(1, min(10, int(card["suggested_grade"])))
     raw_topics = [t.strip().lower() for t in card.get("topics", []) if t.strip()]
     doc_type = str(card.get("doc_type", "")).strip().lower()
