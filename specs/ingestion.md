@@ -486,16 +486,20 @@ current code matches it.
 
 ## Uncertain / worth double-checking in final assembly
 
-- **Hybrid Two-Tier OCR (`app/ingestion/ocr.py`, updated 2026-12-03)**:
+- **Hybrid Two-Tier OCR (`app/ingestion/ocr.py`, updated 2026-12-07)**:
   `_extract_pages()` and `_extract_pages_from_path()` in `app/main.py` invoke
   `ocr_sparse_or_visual_pages()` per page whenever a PDF page has `< 100`
   extracted characters (catching watermarked scans) or `< 400` characters
   alongside embedded images/diagrams. Tier 1 tries free local CPU OCR
   (`rapidocr_onnxruntime` or `pytesseract` if installed) on pure sparse-text
   pages; Tier 2 routes visual/chart/handwritten pages to a Vision-Language
-  Model (Anthropic Claude Vision or Nebius `Qwen/Qwen2.5-VL-72B-Instruct`)
-  with prompts structured to transcribe both handwriting and hormone
-  dials/charts/gauges.
+  Model (Anthropic Claude Vision with `_anthropic_exhausted` short-circuit on
+  billing/credit errors, falling back to Nebius `nvidia/Nemotron-3.5-Super-VL`
+  via a shared 60s-timeout client) with prompts structured to transcribe both
+  handwriting and hormone dials/charts/gauges. Both `ocr_scanned_pdf()` and
+  `ocr_sparse_or_visual_pages()` rasterize pages on the main thread (PyMuPDF
+  is not thread-safe) and fan out `ocr_image()` calls across a bounded
+  `ThreadPoolExecutor` (`_OCR_MAX_WORKERS = 6`), preserving page order.
 - The CLI path (`app/cli.py` → `app/ingestion/pipeline.py`) and the HTTP path
   (`app/main.py`'s `_run_ingest`) are genuinely two separate implementations
   of the same pipeline, not one shared function with two callers — I've

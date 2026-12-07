@@ -1,5 +1,26 @@
 # Specs changelog
 
+## 2026-12-07 — Reader `max_tokens` Headroom, `DeepSeek-V4.1-Flash-1017` Reader Swap, and Parallel PDF OCR
+
+- **Reader `max_tokens` & Model Swap** (`app/ingestion/pipeline.py`, VPS `.env`):
+  Found live: `zai-org/GLM-5.3-Flash` ignores `NO_THINKING` (`thinking`,
+  `chat_template_kwargs`, `reasoning_effort`, `enable_thinking`) and spent all
+  `2_000` `max_tokens` on `reasoning_tokens`, returning `content=""`
+  (`finish_reason="length"`) and failing `read_source()` with
+  `returned no usable JSON (twice)`. Raised `read_source()` `max_tokens` from
+  `2_000` to `10_000` (still well below a 40,960 ceiling alongside
+  `_reader_sample()`'s ~11K-token cap) and switched VPS `READER_MODEL` to
+  `deepseek-ai/DeepSeek-V4.1-Flash-1017` (which respects `NO_THINKING` with
+  `reasoning_tokens=0`).
+- **Parallel PDF OCR & Shared Nebius Client** (`app/ingestion/ocr.py`,
+  `tests/test_hybrid_ocr.py`):
+  Extracted `_run_ocr_jobs()` using `ThreadPoolExecutor(max_workers=6)` so
+  `ocr_scanned_pdf()` and `ocr_sparse_or_visual_pages()` rasterize pages on
+  the main thread and run `ocr_image()` concurrently while preserving page
+  order. Added a thread-safe shared Nebius `OpenAI` client
+  (`_get_nebius_client()`, `timeout=60.0`) for `nvidia/Nemotron-3.5-Super-VL`
+  and `_state_lock` around `_anthropic_exhausted` short-circuiting.
+
 ## 2026-12-03 — Hybrid Two-Tier OCR, HippoRAG 2 PPR, Fuzzy Search & Source-Listing Routing, and Multi-Thread Ask the Library
 
 - **Hybrid Two-Tier OCR & Visual Extraction** (`app/ingestion/ocr.py`,
