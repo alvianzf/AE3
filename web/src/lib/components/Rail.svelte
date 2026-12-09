@@ -31,6 +31,16 @@
 	let drawerOpen = $state(false);
 	let drawerSheetEl = $state<HTMLElement>();
 	let burgerBtnEl = $state<HTMLButtonElement>();
+	let collapsed = $state(
+		typeof window !== 'undefined' && window.localStorage.getItem('fhc_rail_collapsed') === '1'
+	);
+
+	function toggleCollapsed() {
+		collapsed = !collapsed;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('fhc_rail_collapsed', collapsed ? '1' : '0');
+		}
+	}
 
 	function isActive(href: string): boolean {
 		const path = page.url.pathname;
@@ -133,12 +143,24 @@
 <svelte:window onkeydown={onKeydown} />
 
 <!-- Desktop Sidebar Rail (Hidden on screens <= 760px) -->
-<nav class="rail" aria-label="Main navigation">
+<nav class="rail" class:collapsed aria-label="Main navigation">
 	<!-- specs/v13 — the falling-leaves motif is a requirement of the rail. -->
 	<div class="rail-leaves"><LeafField count={12} /></div>
-	<a href="/" class="mark" aria-label="Functional Health Collaborative home">
-		<span class="logo"><BrandMark size={20} variant="light" /></span><span class="brand">Functional Health</span>
-	</a>
+	<div class="mark-row">
+		<a href="/" class="mark" aria-label="Functional Health Collaborative home">
+			<span class="logo"><BrandMark size={20} variant="light" /></span><span class="brand">Functional Health</span>
+		</a>
+		<button
+			type="button"
+			class="rail-collapse-btn"
+			onclick={toggleCollapsed}
+			aria-label={collapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
+			aria-expanded={!collapsed}
+			title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+		>
+			<Icon name="chevron" size={15} />
+		</button>
+	</div>
 
 	{#if onCommandPalette}
 		<button class="search-trigger" onclick={onCommandPalette} title="Search (⌘K)">
@@ -371,7 +393,31 @@
 	.rail-leaves { position: absolute; inset: 0; z-index: 0; --leaf-color: var(--rail-indicator); filter: brightness(1.7) saturate(1.2); }
 	.rail > :not(.rail-leaves) { position: relative; z-index: 1; }
 	@media (prefers-reduced-motion: reduce) { .rail-leaves { display: none; } }
-	.mark { display: flex; align-items: center; gap: .65rem; padding: .25rem .5rem var(--space-3); color: #fff; text-decoration: none; }
+	.mark-row { display: flex; align-items: center; gap: .35rem; padding: .25rem .25rem var(--space-3) .5rem; }
+	.mark { display: flex; align-items: center; gap: .65rem; min-width: 0; flex: 1; color: #fff; text-decoration: none; }
+	.rail-collapse-btn {
+		flex: 0 0 auto; display: grid; place-items: center; width: 1.75rem; height: 1.75rem;
+		border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px;
+		background: rgba(255, 255, 255, .05); color: rgba(230, 233, 240, .75); cursor: pointer;
+		transition: background var(--duration-fast), color var(--duration-fast), transform var(--duration-fast);
+	}
+	.rail-collapse-btn:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+	.rail-collapse-btn :global(svg) { transform: rotate(90deg); transition: transform var(--duration-fast); }
+	.rail.collapsed { width: 4.25rem; padding: var(--space-4) .5rem; align-items: center; }
+	.rail.collapsed .mark-row { padding: .25rem 0 var(--space-3); justify-content: center; flex-direction: column; gap: .5rem; }
+	.rail.collapsed .mark { flex: 0 0 auto; justify-content: center; }
+	.rail.collapsed .rail-collapse-btn :global(svg) { transform: rotate(-90deg); }
+	.rail.collapsed .brand,
+	.rail.collapsed .lbl,
+	.rail.collapsed kbd,
+	.rail.collapsed .pro,
+	.rail.collapsed .badge,
+	.rail.collapsed .who-row { display: none; }
+	.rail.collapsed .search-trigger,
+	.rail.collapsed li a,
+	.rail.collapsed .icon-item { justify-content: center; padding: 0; }
+	.rail.collapsed .user { padding: .4rem; flex-direction: column; gap: .35rem; }
+	.rail.collapsed .user form { margin-left: 0; }
 	.logo {
 		display: inline-flex; align-items: center; justify-content: center;
 		background: none; border: none; box-shadow: none; color: var(--rail-indicator);

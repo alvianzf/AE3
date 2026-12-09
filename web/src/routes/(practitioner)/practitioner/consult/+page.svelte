@@ -30,6 +30,15 @@
 	// client report (ux-implementation-spec.md#2) — toggled from inside
 	// DocumentPane itself.
 	let focusMode = $state(false);
+	let sidebarCollapsed = $state(
+		typeof window !== 'undefined' && window.localStorage.getItem('fhc_consult_sidebar_collapsed') === '1'
+	);
+	function toggleSidebar() {
+		sidebarCollapsed = !sidebarCollapsed;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('fhc_consult_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+		}
+	}
 	const EMPTY_DOCUMENTS = { clinician_note: null, client_report: null };
 	let documents = $state<Record<string, any>>({ ...EMPTY_DOCUMENTS });
 
@@ -849,7 +858,7 @@
 	<button type="button" class:on={activePane === 'doc'} onclick={() => (activePane = 'doc')} disabled={!sessionId}>Document</button>
 </div>
 
-<div class="chat-shell" class:focus-mode={focusMode}>
+<div class="chat-shell" class:focus-mode={focusMode} class:sidebar-collapsed={sidebarCollapsed}>
 	<aside class="cpane sidebar" class:active={activePane === 'sessions'}>
 		<div class="sidebar-block">
 			<div class="block-head"><Icon name="users" size={15} /><strong>Clients</strong></div>
@@ -933,6 +942,21 @@
 	</aside>
 
 	<section class="cpane chat-main" class:active={activePane === 'chat'}>
+		<div class="chat-topbar">
+			<button
+				type="button"
+				class="sidebar-collapse-btn"
+				onclick={toggleSidebar}
+				aria-expanded={!sidebarCollapsed}
+				title={sidebarCollapsed ? 'Show clients & history' : 'Hide clients & history'}
+			>
+				<Icon name="chevron" size={14} />
+				<span>{sidebarCollapsed ? 'Clients' : 'Hide clients'}</span>
+			</button>
+			{#if sidebarCollapsed && selectedClient}
+				<span class="chat-topbar-client">{selectedClient.name}</span>
+			{/if}
+		</div>
 		<div class="chat-thread" bind:this={threadEl}>
 			{#if loadingHistory}
 				<p class="hint empty">Loading this consultation…</p>
@@ -1318,6 +1342,27 @@
 	.chat-shell.focus-mode {
 		grid-template-columns: 0px 0px minmax(0, 1fr);
 	}
+	.chat-shell.sidebar-collapsed:not(.focus-mode) {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 480px);
+	}
+	.chat-shell.sidebar-collapsed:not(.focus-mode) > .sidebar {
+		display: none;
+	}
+	.chat-topbar {
+		flex: none; display: flex; align-items: center; gap: .6rem;
+		padding: .45rem var(--space-4); border-bottom: 1px solid var(--line);
+		background: var(--panel);
+	}
+	.sidebar-collapse-btn {
+		display: inline-flex; align-items: center; gap: .35rem;
+		padding: .28rem .6rem; border-radius: 7px; border: 1px solid var(--line);
+		background: var(--panel-2); color: var(--ink); font: inherit; font-size: var(--text-xs); font-weight: 600;
+		cursor: pointer; transition: border-color .12s, color .12s;
+	}
+	.sidebar-collapse-btn:hover { border-color: var(--accent-ink); color: var(--accent-ink); }
+	.sidebar-collapse-btn :global(svg) { transform: rotate(90deg); transition: transform .15s; }
+	.chat-shell.sidebar-collapsed .sidebar-collapse-btn :global(svg) { transform: rotate(-90deg); }
+	.chat-topbar-client { font-size: var(--text-xs); font-weight: 650; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.chat-shell.focus-mode > .sidebar,
 	.chat-shell.focus-mode > .chat-main {
 		overflow: hidden; opacity: 0; pointer-events: none;
@@ -1729,6 +1774,8 @@
 		.pane-tabs button:disabled { opacity: .5; cursor: not-allowed; }
 
 		.chat-shell { grid-template-columns: 1fr; height: 75dvh; min-height: 480px; gap: 0; position: relative; }
+		.chat-shell.sidebar-collapsed:not(.focus-mode) { grid-template-columns: 1fr; }
+		.chat-topbar { display: none; }
 		.cpane { display: none; }
 		.cpane.active { display: flex; }
 		.cpane.sidebar.active {
