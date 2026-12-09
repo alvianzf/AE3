@@ -1407,7 +1407,7 @@
 
 	/* ── Chat column ─────────────────────────────────────────────────── */
 	.chat-main {
-		display: flex; flex-direction: column; min-height: 0; min-width: 0;
+		display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
 		background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-lg);
 	}
 	.chat-thread { flex: 1 1 auto; overflow-y: auto; padding: var(--space-5); display: grid; gap: var(--space-4); align-content: start; }
@@ -1658,10 +1658,14 @@
 	}
 
 	/* ── Composer, pinned to the bottom of the chat column ──────────── */
-	.composer { flex: none; border-top: 1px solid var(--line); padding: var(--space-3) var(--space-4) var(--space-4); display: grid; gap: .4rem; }
-	.composer-row { display: flex; align-items: flex-end; gap: var(--space-3); }
-	.composer-row :global(.field) { flex: 1; }
-	.input-row :global(textarea) { min-height: 2.75rem; max-height: 10rem; }
+	.composer {
+		flex: none; border-top: 1px solid var(--line); padding: var(--space-3) var(--space-4) var(--space-4);
+		display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; min-width: 0;
+	}
+	.composer-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem var(--space-3); min-width: 0; }
+	.composer-row.input-row { align-items: flex-end; flex-wrap: nowrap; }
+	.composer-row :global(.field) { flex: 1 1 0%; min-width: 0; }
+	.input-row :global(textarea) { width: 100%; min-width: 0; box-sizing: border-box; min-height: 2.75rem; max-height: 10rem; }
 	.consult-attach-btn {
 		display: inline-flex; align-items: center; justify-content: center;
 		min-height: var(--tap-min); width: var(--tap-min); flex-shrink: 0;
@@ -1699,10 +1703,11 @@
 	}
 	.turbo-no-match { color: var(--warn); margin-top: .4rem; }
 
-	.scope-picker { display: inline-flex; gap: .4rem; }
+	.scope-picker { display: inline-flex; flex-wrap: wrap; gap: .4rem; min-width: 0; max-width: 100%; }
 	.scope-picker select {
 		border: 1px solid var(--line-2); border-radius: var(--r); background: var(--panel);
 		padding: .35rem .6rem; font: inherit; font-size: var(--text-sm); color: var(--text);
+		min-width: 0; max-width: 12rem; text-overflow: ellipsis;
 	}
 	.scope-picker select:disabled { opacity: .6; cursor: not-allowed; }
 
