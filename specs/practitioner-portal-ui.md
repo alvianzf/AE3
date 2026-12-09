@@ -48,7 +48,9 @@ entirely by CSS (`@media (max-width: 760px)` hides `.rail` and shows a
 separate `<nav class="mobile-bottom-bar">`), not by any JS branching — the
 same `items` prop drives both.
 
-- **Desktop**: a fixed-width (`--rail-w`, 15rem) sticky sidebar. Falling-
+- **Desktop**: a fixed-width (`--rail-w`, 15rem) sticky sidebar, collapsible
+  to a `4.25rem` icon-only rail via `.rail-collapse-btn` (persisted in
+  `localStorage` under `fhc_rail_collapsed`). Falling-
   leaves motif (`LeafField`) behind the content as a brand requirement
   carried over from v13. Each `NavItem` is `{href, label, icon, locked?,
   badge?, primary?}`; `locked` renders a small "Pro" pill next to the label
@@ -177,8 +179,15 @@ plain profile-toggle fields covered below (see
   `onWindowKeydown` (⌘K/Ctrl+K), `PRO_TOUR_STEPS`/`BASIC_TOUR_STEPS`
   selection, and the nav item list passed into `Rail`.
 - `web/src/lib/components/Rail.svelte` — one component, CSS-switched
-  between desktop sidebar and mobile bottom bar/drawer; generic across
-  all three portals, takes its item list as a prop.
+  between desktop sidebar (with `.rail.collapsed` `4.25rem` icon-only mode)
+  and mobile bottom bar/drawer; generic across all three portals, takes its
+  item list as a prop.
+- `web/src/routes/(practitioner)/practitioner/consult/+page.svelte` — 3-pane
+  Consult workspace (`.chat-shell`) with `.chat-main { overflow: hidden }`
+  containment, wrapping `.composer-row` controls, `focusMode` for the Drafts
+  pane, and a collapsible Clients/History sidebar (`.sidebar-collapse-btn`,
+  persisted in `localStorage` as `fhc_consult_sidebar_collapsed`, expanding
+  the chat and Drafts panes to `minmax(0, 1fr) minmax(0, 480px)`).
 - `web/src/lib/components/CommandPalette.svelte` — native `<dialog>`
   (`showModal()`), fuzzy-filters a flat in-memory `CommandItem` list
   plus a lazily-fetched client index (`GET /me/clients`, first open

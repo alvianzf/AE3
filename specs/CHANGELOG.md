@@ -1,5 +1,28 @@
 # Specs changelog
 
+## 2026-12-09 — Consult Composer Containment & Collapsible Navigation / Client Sidebars
+
+- **Consult Composer Containment**
+  (`web/src/routes/(practitioner)/practitioner/consult/+page.svelte`):
+  Fixed the middle `.chat-main` column's `.composer` spilling underneath
+  the right-hand `Drafts` / `Client Record` pane at desktop widths where
+  `.mode-toggle` + `.scope-picker` exceeded the `1fr` track. Added
+  `overflow: hidden` on `.chat-main`, `min-width: 0` + `grid-template-columns:
+  minmax(0, 1fr)` on `.composer`, `flex-wrap: wrap` on `.composer-row`
+  (keeping `.input-row` `nowrap` with `min-width: 0` / `width: 100%` on
+  `textarea`), and `max-width: 12rem; text-overflow: ellipsis` on
+  `.scope-picker select`.
+- **Collapsible App Rail & Consult Clients Sidebar**
+  (`web/src/lib/components/Rail.svelte`,
+  `web/src/routes/(practitioner)/practitioner/consult/+page.svelte`):
+  Added a collapse toggle (`.rail-collapse-btn`, `localStorage` key
+  `fhc_rail_collapsed`) shrinking `.rail` to a `4.25rem` icon-only column,
+  and a `.chat-topbar` `Hide clients` / `Clients` toggle
+  (`.sidebar-collapse-btn`, `localStorage` key
+  `fhc_consult_sidebar_collapsed`) hiding the Consult Clients/History sidebar
+  and widening `.chat-shell` to `minmax(0, 1fr) minmax(0, 480px)` for the
+  chatbox and Drafts editor.
+
 ## 2026-12-07 — Reader `max_tokens` Headroom, `DeepSeek-V4.1-Flash-1017` Reader Swap, and Parallel PDF OCR
 
 - **Reader `max_tokens` & Model Swap** (`app/ingestion/pipeline.py`, VPS `.env`):
