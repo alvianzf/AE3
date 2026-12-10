@@ -494,6 +494,37 @@
 	<button type="button" class="tbtn wide ask-ai" onclick={() => (askOpen = true)}><Icon name="sparkles" size={14} /> Ask AI</button>
 </div>
 
+{#if $editor?.isActive('image')}
+	{@const imgAttrs = $editor.getAttributes('image')}
+	<div class="img-toolbar">
+		<span class="img-tb-label">Image</span>
+		{#each ['25%', '50%', '75%', '100%'] as w}
+			<button
+				type="button"
+				class="tbtn wide"
+				class:active={imgAttrs.width === w}
+				onclick={() => storeGet(editor).chain().focus().updateAttributes('image', { width: w }).run()}
+			>{w}</button>
+		{/each}
+		<div class="tsep"></div>
+		{#each ['left', 'center', 'right'] as al}
+			<button
+				type="button"
+				class="tbtn wide"
+				class:active={(imgAttrs.align || 'left') === al}
+				onclick={() => storeGet(editor).chain().focus().updateAttributes('image', { align: al }).run()}
+			>{al[0].toUpperCase() + al.slice(1)}</button>
+		{/each}
+		<div class="tsep"></div>
+		<button
+			type="button"
+			class="tbtn wide img-del"
+			title="Remove image"
+			onclick={() => storeGet(editor).chain().focus().deleteSelection().run()}
+		><Icon name="trash" size={13} /> Remove</button>
+	</div>
+{/if}
+
 {#if askOpen}
 	<div class="ask-row">
 		<input
@@ -556,6 +587,14 @@
 	.tbtn { border: none; background: none; width: 1.75rem; height: 1.75rem; display: grid; place-items: center; border-radius: 6px; color: var(--ink-2); cursor: pointer; }
 	.tbtn:hover { background: var(--panel-2); color: var(--ink); }
 	.tbtn.wide { width: auto; padding: 0 .55rem; gap: .35rem; display: inline-flex; align-items: center; font-size: var(--text-xs); font-weight: 650; white-space: nowrap; flex-shrink: 0; }
+	.tbtn.active { background: var(--accent-soft); color: var(--accent-ink); }
+	.img-toolbar {
+		display: flex; align-items: center; gap: 3px; padding: .35rem var(--space-4);
+		border-bottom: 1px solid var(--line); background: var(--panel-2); flex: none; flex-wrap: wrap;
+	}
+	.img-tb-label { font-size: var(--text-xs); font-weight: 700; color: var(--muted); margin-right: .3rem; }
+	.img-del { color: var(--danger); }
+	.img-del:hover { background: var(--danger-soft); color: var(--danger); }
 	.tsep { width: 1px; height: 1.1rem; background: var(--line-2); margin: 0 .4rem; }
 	.ask-ai { margin-left: auto; background: var(--accent-soft); color: var(--accent-ink); }
 	.underline-btn { text-decoration: underline; }
@@ -587,12 +626,14 @@
 	.doc-body :global(.ProseMirror blockquote p:last-child) { margin-bottom: 0; }
 	.doc-body :global(.ProseMirror img) { max-width: 100%; border-radius: var(--r); margin: .4em 0; }
 	.doc-body :global(.resizable-image) { border-radius: var(--r); margin: .4em 0; }
+	.doc-body :global(.resizable-image.ProseMirror-selectednode) { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.doc-body :global(.resizable-image .resize-handle) {
 		position: absolute; right: -4px; bottom: -4px; width: .7rem; height: .7rem;
 		border-radius: 50%; background: var(--accent); border: 2px solid var(--panel);
 		cursor: nwse-resize; opacity: 0; transition: opacity .15s;
 	}
-	.doc-body :global(.resizable-image:hover .resize-handle) { opacity: 1; }
+	.doc-body :global(.resizable-image:hover .resize-handle),
+	.doc-body :global(.resizable-image.ProseMirror-selectednode .resize-handle) { opacity: 1; }
 	.doc-body :global(table) { border-collapse: collapse; margin: .6em 0; width: 100%; }
 	.doc-body :global(table td), .doc-body :global(table th) {
 		border: 1px solid var(--line-2); padding: .3em .5em; min-width: 2em; vertical-align: top;

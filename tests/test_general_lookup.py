@@ -83,7 +83,7 @@ class GeneralLookupTests(unittest.TestCase):
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         mocked_fulltext.assert_called_once()
         self.assertEqual({c["id"] for c in result.accumulated}, {"a", "c"})
@@ -104,7 +104,7 @@ class GeneralLookupTests(unittest.TestCase):
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         self.assertEqual([c["grade"] for c in result.accumulated], [9, 3])
 
@@ -131,7 +131,7 @@ class GeneralLookupTests(unittest.TestCase):
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         self.assertEqual({c["id"] for c in result.accumulated}, {"a", "b"})
         self.assertEqual(len(result.accumulated), 2)
@@ -160,7 +160,7 @@ class GeneralLookupTests(unittest.TestCase):
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         d1_count = sum(1 for c in result.accumulated if c["document_id"] == "d1")
         d2_count = sum(1 for c in result.accumulated if c["document_id"] == "d2")
@@ -200,7 +200,7 @@ class GeneralLookupTests(unittest.TestCase):
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         kept_ids = {c["id"] for c in result.accumulated}
         self.assertIn("d1:most-relevant-low-grade", kept_ids)
@@ -272,7 +272,7 @@ class RerankTests(unittest.TestCase):
                 [], {"input_tokens": 0, "output_tokens": 0})):
             mocked_get_client.return_value.embed.return_value = [[0.1], [0.2]]
 
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         self.assertEqual({c["id"] for c in result.accumulated}, {"a"})
 
@@ -352,7 +352,7 @@ class LookupDecompositionTests(unittest.TestCase):
                   return_value=(["topic a", "topic b"], {"input_tokens": 10, "output_tokens": 5})), \
             patch("app.retrieval.general_lookup._search_one", side_effect=fake_search_one), \
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
-            result = general_lookup.lookup("compound question", _patient(), min_grade=1)
+            result = general_lookup.lookup("topic a and topic b", _patient(), min_grade=1)
 
         self.assertEqual({c["id"] for c in result.accumulated}, {"a", "b"})
         # decompose's own usage (10/5) plus both sub-queries' search usage (7/3 each).
@@ -371,7 +371,7 @@ class LookupDecompositionTests(unittest.TestCase):
                   return_value=(["a", "b"], {"input_tokens": 0, "output_tokens": 0})), \
             patch("app.retrieval.general_lookup._search_one", side_effect=fake_search_one), \
             patch("app.retrieval.general_lookup.rerank", side_effect=_passthrough_rerank):
-            result = general_lookup.lookup("q", _patient(), min_grade=1)
+            result = general_lookup.lookup("a and b", _patient(), min_grade=1)
 
         self.assertEqual(len(result.accumulated), 1)
 

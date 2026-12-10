@@ -198,6 +198,16 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
     return candidates, query_usage
 
 
+def _needs_decomposition(question: str, recent_turns: str) -> bool:
+    if recent_turns:
+        return True
+    q = question.strip()
+    if len(q) >= 120 or ";" in q or q.count("?") > 1:
+        return True
+    lowered = f" {q.lower()} "
+    return " and " in lowered or " also " in lowered
+
+
 def lookup(question: str, patient: PatientContext, min_grade: int,
           top_k: int | None = None,
           accessible_private_ids: set[str] | None = None,
@@ -243,10 +253,13 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # and all of their candidates are merged/deduped before rerank/cap,
     # same as merging the three searches within one sub-query already
     # works.
-    sub_queries, decompose_usage = (
-        decompose_query(question, patient, recent_turns=recent_turns)
-        if recent_turns else decompose_query(question, patient)
-    )
+    if _needs_decomposition(question, recent_turns):
+        sub_queries, decompose_usage = (
+            decompose_query(question, patient, recent_turns=recent_turns)
+            if recent_turns else decompose_query(question, patient)
+        )
+    else:
+        sub_queries, decompose_usage = [question], dict(_ZERO_USAGE)
     with ThreadPoolExecutor(max_workers=max(1, len(sub_queries))) as pool:
         futures = [
             pool.submit(_search_one, sq, patient, min_grade, k,
@@ -345,6 +358,8 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
             continue
         per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
         capped.append(c)
+        if not listing_query and len(capped) >= k:
+            break
     # Grade no longer filters these results (pgvector_store.search()) —
     # it orders them instead, so a higher-trust source lists (and gets
     # cited) ahead of a lower-trust one for the same question, same

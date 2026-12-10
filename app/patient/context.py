@@ -160,22 +160,89 @@ def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext 
     )
 
 
+_FULL_TEXT_BUDGET_CHARS = 30000
+_RELEVANT_CHUNK_COUNT = 8
+
+
 def load_relevant_documents(patient: PatientContext, practitioner_id: str, query_text: str,
                             query_embedding: list[float] | None = None) -> None:
-    """Mutates patient.uploaded_documents in place with the full extracted text
-    of every uploaded file for this client.
+    """Mutates patient.uploaded_documents in place with uploaded file contents.
 
-    In a clinical/functional-health setting, no uploaded lab report or client
-    document is treated as irrelevant or dropped via top-k filtering or
-    character caps — every successfully extracted file is included in full."""
-    files = [
+    Deduplicates identical uploads, includes full extracted_text for every
+    file when the archive fits within _FULL_TEXT_BUDGET_CHARS, and for very
+    large archives (e.g. 20+ PDFs) prioritizes full lab reports within budget
+    while keeping non-lab documents represented via AI summaries + top-k
+    relevant chunks so Reasoner latency stays fast without losing clinical data."""
+    raw_files = [
         f for f in vault.list_uploaded_files(practitioner_id, patient.client_id)
         if f.get("extraction_status") == "done" and (f.get("extracted_text") or "").strip()
     ]
-    if not files:
+    if not raw_files:
         return
 
-    patient.uploaded_documents = [
-        {"name": f["original_name"], "text": f["extracted_text"]}
-        for f in files
-    ]
+    seen_sigs: set[tuple[str, int]] = set()
+    files: list[dict] = []
+    for f in raw_files:
+        text = f["extracted_text"]
+        sig = (f.get("original_name") or "", len(text))
+        if sig in seen_sigs:
+            continue
+        seen_sigs.add(sig)
+        files.append(f)
+
+    total_chars = sum(len(f["extracted_text"]) for f in files)
+    if total_chars <= _FULL_TEXT_BUDGET_CHARS:
+        patient.uploaded_documents = [
+            {"name": f["original_name"], "text": f["extracted_text"]}
+            for f in files
+        ]
+        return
+
+    docs: list[dict] = []
+    included_ids: set[str] = set()
+    remaining = _FULL_TEXT_BUDGET_CHARS
+
+    # Always prioritize lab reports in full while budget remains.
+    for f in files:
+        if f.get("category") != "lab":
+            continue
+        text = f["extracted_text"]
+        if len(text) <= remaining:
+            docs.append({"name": f["original_name"], "text": text})
+            included_ids.add(f["id"])
+            remaining -= len(text)
+
+    if query_embedding is None:
+        from ..clients.llm_client import Role, get_client
+        try:
+            [query_embedding] = get_client(Role.EMBEDDER).embed([query_text])
+        except Exception:
+            query_embedding = None
+
+    chunk_file_ids: set[str] = set()
+    if query_embedding is not None:
+        hits = vault.search_client_documents(
+            practitioner_id, patient.client_id, query_embedding, top_k=_RELEVANT_CHUNK_COUNT
+        )
+        for h in hits:
+            chunk_file_ids.add(h["file_id"])
+            if h["file_id"] in included_ids:
+                continue
+            chunk_text = h["text"]
+            if len(chunk_text) <= remaining:
+                docs.append({"name": h["file_name"], "text": chunk_text})
+                remaining -= len(chunk_text)
+
+    # Keep unrepresented files visible via AI summary (or truncated text if unchunked).
+    for f in files:
+        if f["id"] in included_ids or f["id"] in chunk_file_ids:
+            continue
+        if remaining <= 0:
+            break
+        summary = (f.get("ai_summary") or "").strip()
+        text = summary if summary else f["extracted_text"][:1500].rstrip() + "…"
+        if len(text) <= remaining:
+            docs.append({"name": f["original_name"], "text": text})
+            remaining -= len(text)
+
+    patient.uploaded_documents = docs

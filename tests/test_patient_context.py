@@ -54,16 +54,15 @@ class PatientContextTests(unittest.TestCase):
         self.assertIn(long_answer, text)
         self.assertIn("Current lab markers: WBC: 4.29 10^9/l (ref 3.80-10.70) [normal]", text)
 
-    def test_load_relevant_documents_includes_all_files_in_full_regardless_of_size(self):
+    def test_load_relevant_documents_dedupes_and_includes_full_text_within_budget(self):
         ctx = PatientContext(
             client_id="c1",
             name="Jane Doe",
             dob=None,
             country=None,
-            uploaded_document_names=["lab.pdf", "genetics.pdf", "cbc.pdf"],
+            uploaded_document_names=["lab.pdf", "cbc.pdf"],
         )
         lab_text = "LAB PANEL\nTSH 3.9 mIU/L\nFerritin 12 ng/mL"
-        big_text = "G" * 80000
         cbc_text = "WBC 4.29 10^9/l\nRBC 4.02 10^12/l"
         files = [
             {
@@ -74,11 +73,11 @@ class PatientContextTests(unittest.TestCase):
                 "extracted_text": lab_text,
             },
             {
-                "id": "f_big",
-                "original_name": "genetics.pdf",
+                "id": "f_lab_dup",
+                "original_name": "lab.pdf",
                 "extraction_status": "done",
-                "category": "document",
-                "extracted_text": big_text,
+                "category": "lab",
+                "extracted_text": lab_text,
             },
             {
                 "id": "f_cbc",
@@ -93,14 +92,48 @@ class PatientContextTests(unittest.TestCase):
             load_relevant_documents(ctx, "p1", "review everything", query_embedding=None)
 
         m_search.assert_not_called()
-        self.assertEqual([d["name"] for d in ctx.uploaded_documents], ["lab.pdf", "genetics.pdf", "cbc.pdf"])
+        self.assertEqual([d["name"] for d in ctx.uploaded_documents], ["lab.pdf", "cbc.pdf"])
         self.assertEqual(ctx.uploaded_documents[0]["text"], lab_text)
-        self.assertEqual(ctx.uploaded_documents[1]["text"], big_text)
-        self.assertEqual(ctx.uploaded_documents[2]["text"], cbc_text)
+        self.assertEqual(ctx.uploaded_documents[1]["text"], cbc_text)
         rendered = ctx.as_query_text()
         self.assertIn(lab_text, rendered)
-        self.assertIn(big_text, rendered)
         self.assertIn(cbc_text, rendered)
+
+    def test_load_relevant_documents_over_budget_prioritizes_labs_and_summarizes_rest(self):
+        ctx = PatientContext(
+            client_id="c1",
+            name="Jane Doe",
+            dob=None,
+            country=None,
+            uploaded_document_names=["lab.pdf", "genetics.pdf"],
+        )
+        lab_text = "LAB PANEL\nTSH 3.9 mIU/L"
+        big_text = "G" * 70000
+        files = [
+            {
+                "id": "f_lab",
+                "original_name": "lab.pdf",
+                "extraction_status": "done",
+                "category": "lab",
+                "extracted_text": lab_text,
+            },
+            {
+                "id": "f_big",
+                "original_name": "genetics.pdf",
+                "extraction_status": "done",
+                "category": "document",
+                "ai_summary": "Genetics methylation summary.",
+                "extracted_text": big_text,
+            },
+        ]
+        hits = [{"file_id": "f_big", "file_name": "genetics.pdf", "text": "COMT Val158Met"}]
+        with patch("app.patient.context.vault.list_uploaded_files", return_value=files), \
+             patch("app.patient.context.vault.search_client_documents", return_value=hits):
+            load_relevant_documents(ctx, "p1", "review everything", query_embedding=[0.1, 0.2])
+
+        self.assertEqual([d["name"] for d in ctx.uploaded_documents], ["lab.pdf", "genetics.pdf"])
+        self.assertEqual(ctx.uploaded_documents[0]["text"], lab_text)
+        self.assertEqual(ctx.uploaded_documents[1]["text"], "COMT Val158Met")
 
     def test_looks_like_lab_result_detects_cbc_panel(self):
         cbc = (

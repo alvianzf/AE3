@@ -1,10 +1,24 @@
-// Extends @tiptap/extension-image with a `width` attribute (persisted as
-// an inline style, so it survives a save/reload round-trip through plain
-// HTML the same way everything else in this editor's content does) and a
-// NodeView that adds a single bottom-right drag handle — found live: a
-// pasted lab-chart screenshot often arrives far wider than the document
-// column, with no way to shrink it short of re-cropping and re-uploading.
+// Extends @tiptap/extension-image with `width` and `align` attributes
+// (persisted as inline styles, so they survive a save/reload round-trip
+// through plain HTML and PDF export) and a NodeView that adds click-to-select
+// and a bottom-right drag handle.
 import TiptapImage from '@tiptap/extension-image';
+
+function applyAlignment(el: HTMLElement, align: string | null | undefined) {
+	if (align === 'center') {
+		el.style.display = 'block';
+		el.style.marginLeft = 'auto';
+		el.style.marginRight = 'auto';
+	} else if (align === 'right') {
+		el.style.display = 'block';
+		el.style.marginLeft = 'auto';
+		el.style.marginRight = '0';
+	} else {
+		el.style.display = 'inline-block';
+		el.style.marginLeft = '';
+		el.style.marginRight = '';
+	}
+}
 
 export const ResizableImage = TiptapImage.extend({
 	addAttributes() {
@@ -13,19 +27,43 @@ export const ResizableImage = TiptapImage.extend({
 			width: {
 				default: null,
 				parseHTML: (element) => element.style.width || element.getAttribute('width'),
-				renderHTML: (attributes) => (attributes.width ? { style: `width: ${attributes.width}` } : {})
+				renderHTML: () => ({})
+			},
+			align: {
+				default: 'left',
+				parseHTML: (element) => {
+					const ml = element.style.marginLeft;
+					const mr = element.style.marginRight;
+					if (ml === 'auto' && mr === 'auto') return 'center';
+					if (ml === 'auto') return 'right';
+					return 'left';
+				},
+				renderHTML: () => ({})
 			}
 		};
+	},
+
+	renderHTML({ HTMLAttributes }) {
+		const { width, align, ...rest } = HTMLAttributes;
+		const styles: string[] = [];
+		if (width) styles.push(`width: ${width}`);
+		if (align === 'center') {
+			styles.push('display: block', 'margin-left: auto', 'margin-right: auto');
+		} else if (align === 'right') {
+			styles.push('display: block', 'margin-left: auto', 'margin-right: 0');
+		}
+		if (styles.length) rest.style = styles.join('; ');
+		return ['img', rest];
 	},
 
 	addNodeView() {
 		return ({ node, editor, getPos }) => {
 			const container = document.createElement('span');
 			container.className = 'resizable-image';
-			container.style.display = 'inline-block';
 			container.style.position = 'relative';
 			container.style.maxWidth = '100%';
 			if (node.attrs.width) container.style.width = node.attrs.width;
+			applyAlignment(container, node.attrs.align);
 
 			const img = document.createElement('img');
 			img.src = node.attrs.src;
@@ -34,7 +72,16 @@ export const ResizableImage = TiptapImage.extend({
 			img.style.width = '100%';
 			img.style.height = 'auto';
 			img.style.borderRadius = 'inherit';
+			img.style.cursor = 'pointer';
 			container.appendChild(img);
+
+			img.addEventListener('click', (e) => {
+				e.preventDefault();
+				const pos = typeof getPos === 'function' ? getPos() : undefined;
+				if (typeof pos === 'number') {
+					editor.chain().focus().setNodeSelection(pos).run();
+				}
+			});
 
 			const handle = document.createElement('span');
 			handle.className = 'resize-handle';
@@ -75,6 +122,7 @@ export const ResizableImage = TiptapImage.extend({
 					if (updatedNode.type.name !== 'image') return false;
 					img.src = updatedNode.attrs.src;
 					container.style.width = updatedNode.attrs.width || '';
+					applyAlignment(container, updatedNode.attrs.align);
 					return true;
 				}
 			};
