@@ -18,7 +18,8 @@ retrieval (`app/patient/context.py`).
   `app/main.py`'s boot-time repair loop for a vault schema whose owning
   practitioner row is missing/stale.
 - **Write paths**: `app/main.py`'s `_save_uploaded_file()` (shared by
-  direct upload and the chunked-upload complete step) is the single
+  direct upload, the chunked-upload complete step, and `POST /api/me/consult/upload`
+  when a Consult upload is classified as `client` data) is the single
   entry point that turns an uploaded file into a `record_entries` row;
   `POST /api/me/clients/{client_id}/entries` is the manual-entry path.
   See `specs/api-specs.md` for both routes' full request/response shape.

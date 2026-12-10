@@ -55,6 +55,24 @@ or character caps so no clinical or lab data is treated as irrelevant. Inside
 runs in parallel (`ThreadPoolExecutor`), letting the SSE response open
 immediately.
 
+### In-Consult document upload & auto-routing
+
+Practitioners can also upload documents (`.pdf`, `.docx`, `.txt`, `.md`,
+`.csv`, or images) directly from the Consult composer via
+`POST /api/me/consult/upload`:
+- Images attached in the composer stay inline (`body.images`) for visual
+  questions.
+- Documents are extracted via `_extract_pages()` and auto-classified by
+  `_classify_consult_upload()` (`Role.CHECKER` JSON classification with
+  lab-marker and client-name heuristic fallback):
+  - **`client`** (lab reports, test panels, clinical notes, referrals,
+    intake forms): ingested immediately into the active client's record
+    via `_save_uploaded_file()` so it is available on the next chat turn.
+  - **`library`** (research papers, textbooks, clinical guidelines,
+    protocols): staged and promoted into the practitioner's personal
+    knowledge library via `core_store.create_staged_source()` +
+    `_promote_staged_async(..., personal=True)`.
+
 ### Session handling and multi-turn continuity
 
 If no `session_id` is given on `POST /api/me/consult`, a new consult

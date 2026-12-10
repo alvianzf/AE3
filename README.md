@@ -17,7 +17,7 @@ Functional Health Collab is a full-stack clinical knowledge library, practitione
   - **Neo4j** (`app/graph/store.py`): Document → Chunk → Entity knowledge graph for multi-hop graph traversal and Personalized PageRank.
 - **Frontend (`web/`)**: SvelteKit application with separate route groups for:
   - `(admin)` — Library management, staging/ingestion queue, source grading, and system settings
-  - `(practitioner)` — Patient charts, collapsible-sidebar Consult workspace (client history, full-record & lab-report grounded chat, and side-by-side Drafts/Client Record), clinical state tracking, and library Q&A
+  - `(practitioner)` — Patient charts, collapsible-sidebar Consult workspace (client history, full-record & lab-report grounded chat, auto-routed document uploads to Client Record or Personal Library, and side-by-side Drafts/Client Record), clinical state tracking, and library Q&A
   - `(public)` & `intake/` — Public site, practitioner directory, and no-login client intake questionnaires
 
 ### Ingestion & Hybrid OCR Pipeline (`app/ingestion/`)
