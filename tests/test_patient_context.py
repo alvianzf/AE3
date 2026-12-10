@@ -1,7 +1,11 @@
+import asyncio
+import io
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from app.main import _looks_like_lab_result
+from fastapi import BackgroundTasks, UploadFile
+
+from app.main import _classify_consult_upload, _looks_like_lab_result, me_consult_upload
 from app.patient.context import (
     PatientContext,
     get_patient_context,
@@ -106,6 +110,52 @@ class PatientContextTests(unittest.TestCase):
             "WBC 4.29 10^9/l 3.80-10.70\n"
         )
         self.assertTrue(_looks_like_lab_result(cbc))
+
+    def test_classify_consult_upload_uses_llm_and_falls_back_to_lab_heuristic(self):
+        mock_llm = MagicMock()
+        mock_llm.chat_json.return_value = ({"target": "library", "reason": "Review article"}, {})
+        with patch("app.main.get_llm_client", return_value=mock_llm):
+            target, reason = _classify_consult_upload("paper.txt", "Gut microbiome review paper")
+        self.assertEqual(target, "library")
+        self.assertEqual(reason, "Review article")
+
+        mock_llm.chat_json.side_effect = RuntimeError("LLM unavailable")
+        with patch("app.main.get_llm_client", return_value=mock_llm):
+            target2, _ = _classify_consult_upload(
+                "labs.txt",
+                "Lab Report\nWBC 4.29 10^9/l\nNormal Range 3.80-10.70",
+                client_name="Jane Doe",
+            )
+        self.assertEqual(target2, "client")
+
+    def test_me_consult_upload_routes_client_vs_library(self):
+        session = {"id": "p1", "email": "prac@example.com", "role": "practitioner"}
+        bg = BackgroundTasks()
+
+        # 1. Client data route
+        lab_file = UploadFile(filename="labs.txt", file=io.BytesIO(b"WBC 4.29 10^9/l Normal Range 3.80-10.70"))
+        with patch("app.main.vault.get_client", return_value={"id": "c1", "name": "Jane Doe"}), \
+             patch("app.main._classify_consult_upload", return_value=("client", "Lab panel")), \
+             patch("app.main._save_uploaded_file", return_value={"id": "f1", "original_name": "labs.txt"}) as m_save:
+            res_client = asyncio.run(me_consult_upload(lab_file, bg, client_id="c1", session=session))
+        self.assertEqual(res_client["target"], "client")
+        self.assertEqual(res_client["file"]["id"], "f1")
+        m_save.assert_called_once()
+
+        # 2. Library route
+        paper_file = UploadFile(filename="thyroid_review.txt", file=io.BytesIO(b"Thyroid physiology textbook chapter."))
+        with patch("app.main.vault.get_client", return_value={"id": "c1", "name": "Jane Doe"}), \
+             patch("app.main._classify_consult_upload", return_value=("library", "Reference paper")), \
+             patch("app.main.core_store.create_staged_source", return_value={"id": "s1"}) as m_stage, \
+             patch("app.main.originals.save") as m_orig, \
+             patch("app.main._caller_identity", return_value="practitioner:p1"), \
+             patch("app.main._promote_staged_async", return_value={"id": "j1", "status": "queued"}) as m_prom:
+            res_lib = asyncio.run(me_consult_upload(paper_file, bg, client_id="c1", session=session))
+        self.assertEqual(res_lib["target"], "library")
+        self.assertEqual(res_lib["job"]["id"], "j1")
+        m_stage.assert_called_once()
+        m_orig.assert_called_once()
+        m_prom.assert_called_once()
 
 
 if __name__ == "__main__":

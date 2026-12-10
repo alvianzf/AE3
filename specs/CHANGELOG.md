@@ -2,6 +2,17 @@
 
 ## 2026-12-10 — Full Client Data & Lab Report Retrieval in Consult
 
+- **Consult Auto-Routed Document Upload** (`app/main.py`,
+  `web/src/routes/(practitioner)/practitioner/consult/+page.svelte`,
+  `tests/test_patient_context.py`):
+  Added `POST /api/me/consult/upload` (`_classify_consult_upload()` via
+  `Role.CHECKER` with lab/client-name fallback) and updated the Consult
+  composer attachment button to accept documents (`.pdf`, `.docx`, `.txt`,
+  `.md`, `.csv`) alongside images. Uploaded documents are automatically
+  classified as either client clinical data (ingested via
+  `_save_uploaded_file()` and immediately available in chat) or library
+  reference material (staged and promoted into the practitioner's personal
+  knowledge library via `_promote_staged_async(..., personal=True)`).
 - **Unfiltered Client Context & Lab Reports** (`app/patient/context.py`,
   `tests/test_patient_context.py`):
   Removed the 10-entry cap on `recent_labs`, the 2,500-char cap on

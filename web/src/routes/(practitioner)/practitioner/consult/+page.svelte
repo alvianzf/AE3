@@ -571,6 +571,7 @@
 
 	let consultImages = $state<string[]>([]);
 	let consultFileEl: HTMLInputElement | undefined = $state();
+	let uploadingConsultDoc = $state(false);
 
 	async function onConsultPaste(e: ClipboardEvent) {
 		const added = await extractPastedImages(e, consultImages.length);
@@ -579,8 +580,41 @@
 
 	async function onConsultPickFiles(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		const added = await readImageFiles(input.files, consultImages.length);
-		if (added.length) consultImages = [...consultImages, ...added].slice(0, 4);
+		const files = Array.from(input.files ?? []);
+		if (!files.length) return;
+
+		const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+		const docFiles = files.filter((f) => !f.type.startsWith('image/'));
+
+		if (imageFiles.length) {
+			const dt = new DataTransfer();
+			for (const f of imageFiles) dt.items.add(f);
+			const added = await readImageFiles(dt.files, consultImages.length);
+			if (added.length) consultImages = [...consultImages, ...added].slice(0, 4);
+		}
+
+		if (docFiles.length) {
+			uploadingConsultDoc = true;
+			try {
+				for (const docFile of docFiles) {
+					const fd = new FormData();
+					fd.append('file', docFile);
+					fd.append('client_id', clientId);
+					const res = await post(fetch, '/me/consult/upload', fd);
+					if (res?.target === 'client') {
+						await loadClientRecord(clientId);
+						toast(`Uploaded "${docFile.name}" → Client Record (ready in chat).`);
+					} else {
+						toast(`Uploaded "${docFile.name}" → Personal Library (ingesting in background).`);
+					}
+				}
+			} catch (err: any) {
+				toast(err?.message || 'Document upload failed.', 'alert');
+			} finally {
+				uploadingConsultDoc = false;
+			}
+		}
+
 		input.value = '';
 	}
 
@@ -1157,10 +1191,10 @@
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="composer-row input-row" onpaste={onConsultPaste}>
 				<TextField label="Question" type="textarea" bind:value={question} disabled={!clientId} placeholder="Message or paste an image (Ctrl/⌘+V)…" />
-				<input bind:this={consultFileEl} type="file" accept="image/*" multiple hidden onchange={onConsultPickFiles} />
-				<button type="button" class="consult-attach-btn" disabled={!clientId || asking || consultImages.length >= 4}
-					onclick={() => consultFileEl?.click()} title="Attach or paste image">
-					<Icon name="upload" size={14} />
+				<input bind:this={consultFileEl} type="file" accept=".pdf,.docx,.txt,.md,.csv,image/*" multiple hidden onchange={onConsultPickFiles} />
+				<button type="button" class="consult-attach-btn" disabled={!clientId || asking || uploadingConsultDoc}
+					onclick={() => consultFileEl?.click()} title="Upload document (auto-routed to Client Record or Library) or attach image">
+					{#if uploadingConsultDoc}<Spinner size={14} />{:else}<Icon name="upload" size={14} />{/if}
 				</button>
 				<Button type="submit" loading={asking} disabled={!clientId || (!question.trim() && consultImages.length === 0)}>{#if !asking}<Icon name="send" size={15} />{/if} Send</Button>
 			</div>

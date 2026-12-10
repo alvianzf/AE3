@@ -5174,6 +5174,112 @@ async def me_upload_client_file(client_id: str, file: UploadFile, background_tas
         practitioner_id, client_id, filename, file.content_type or "", raw, background_tasks)
 
 
+_CONSULT_UPLOAD_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "target": {
+            "type": "string",
+            "enum": ["client", "library"],
+            "description": "'client' for patient-specific clinical records (lab reports, blood/hormone/stool/genetic tests, imaging, referrals, clinical notes, intake forms); 'library' for general reference material (research papers, textbooks, clinical guidelines, lecture slides, protocols).",
+        },
+        "reason": {
+            "type": "string",
+            "description": "One short phrase explaining why this document belongs to the client record or library.",
+        },
+    },
+    "required": ["target", "reason"],
+    "additionalProperties": False,
+}
+
+_CONSULT_UPLOAD_SYSTEM = (
+    "You classify a document uploaded inside a practitioner's Consult workspace "
+    "into one of two destinations:\n"
+    "- 'client': patient-specific clinical data — lab reports, blood/urine/hormone/"
+    "stool/genetic test results, imaging reports, clinical visit notes, prescriptions, "
+    "referrals, intake forms, or any document naming a patient, DOB, or specimen/sample ID.\n"
+    "- 'library': general medical/functional-health reference material — research papers, "
+    "textbooks, clinical guidelines, lecture slides, monographs, or practitioner protocols "
+    "not tied to an individual patient.\n"
+    "Return JSON matching the schema."
+)
+
+
+def _classify_consult_upload(
+    filename: str, extracted_text: str, client_name: str | None = None,
+) -> tuple[str, str]:
+    """Auto-classify an uploaded Consult document as 'client' or 'library'."""
+    sample = extracted_text[:3000]
+    client_line = f"Active client in Consult: {client_name}\n" if client_name else ""
+    prompt = f"Filename: {filename}\n{client_line}\nExcerpt:\n---\n{sample}\n---"
+    try:
+        res, _ = get_llm_client(LLMRole.CHECKER).chat_json(
+            _CONSULT_UPLOAD_SYSTEM, prompt, _CONSULT_UPLOAD_SCHEMA, max_tokens=200,
+        )
+        target = res.get("target")
+        if target in ("client", "library"):
+            return target, (res.get("reason") or "").strip()
+    except Exception as exc:
+        logging.warning("consult upload classification failed for %r: %s", filename, exc)
+
+    if _looks_like_lab_result(extracted_text):
+        return "client", "Detected lab report markers"
+    if client_name and client_name.lower() in extracted_text[:2000].lower():
+        return "client", "Matches active client name"
+    return "library", "General reference document"
+
+
+@app.post("/api/me/consult/upload")
+async def me_consult_upload(
+    file: UploadFile,
+    background_tasks: BackgroundTasks,
+    client_id: str = Form(""),
+    session: dict = Depends(auth.require_pro_practitioner),
+) -> dict:
+    """Upload a document directly from Consult, auto-classify whether it is
+    client clinical data or library reference material, and ingest accordingly."""
+    practitioner_id = session["id"]
+    client = None
+    if client_id.strip():
+        client = vault.get_client(practitioner_id, client_id.strip())
+        if client is None:
+            raise HTTPException(404, "no such client")
+
+    raw = await file.read()
+    max_bytes = max(_MAX_CLIENT_FILE_BYTES, _MAX_SOURCE_UPLOAD_BYTES)
+    if len(raw) > max_bytes:
+        raise HTTPException(400, f"File must be under {max_bytes // (1024 * 1024)} MB.")
+
+    filename = file.filename or "upload"
+    media_type = file.content_type or _media_type(filename)
+    try:
+        pages = _extract_pages(filename, raw)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    extracted_text = "\n\n".join(t.strip() for _, t in pages if t.strip()).strip()
+    if not extracted_text:
+        raise HTTPException(400, "No readable text could be extracted from this document.")
+
+    if client is None:
+        target, reason = "library", "No active client selected"
+    else:
+        target, reason = _classify_consult_upload(filename, extracted_text, client.get("name"))
+
+    if target == "client" and client is not None:
+        saved_row = _save_uploaded_file(
+            practitioner_id, client["id"], filename, media_type, raw, background_tasks,
+        )
+        return {"target": "client", "reason": reason, "file": saved_row}
+
+    staged = core_store.create_staged_source("file", filename, media_type, pages, practitioner_id)
+    originals.save(staged["id"], raw, filename)
+    job = _promote_staged_async(
+        staged["id"], "manual", "practitioner_consult_upload", practitioner_id,
+        replaces="", personal=True, uploaded_by=_caller_identity(session),
+    )
+    return {"target": "library", "reason": reason, "staged": staged, "job": job}
+
+
 class ClientFileUploadInit(BaseModel):
     filename: str
     total_size: int
