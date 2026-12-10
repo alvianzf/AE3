@@ -1,5 +1,27 @@
 # Specs changelog
 
+## 2026-12-10 — Full Client Data & Lab Report Retrieval in Consult
+
+- **Unfiltered Client Context & Lab Reports** (`app/patient/context.py`,
+  `tests/test_patient_context.py`):
+  Removed the 10-entry cap on `recent_labs`, the 2,500-char cap on
+  `questionnaire_summary`, and the top-k vector filtering / character caps
+  in `load_relevant_documents()`. Every `extraction_status == "done"`
+  uploaded file's full `extracted_text` is now included on every Consult
+  turn (preventing lab reports from collapsing to their 400-char
+  `record_entries` header when chunking/embedding fails or top-k misses),
+  and `get_patient_context()` now also includes `lab_state` from
+  `vault.get_clinical_state()`.
+- **Mid-Consult Lab Additions & Lab Classification** (`app/main.py`,
+  `web/src/routes/(practitioner)/practitioner/consult/+page.svelte`):
+  Removed the 2,500-char trim on `initial_summary` in `me_consult` and
+  labeled it as a session-start snapshot so live `Client context`
+  supersedes it when labs or files are added mid-consultation; expanded
+  `_LAB_RESULT_MARKERS` for common lab units/headers (e.g. `10^9/l`,
+  `10^12/l`, `ug/l`, `µg/l`, `pmol/l`, `nmol/l`, `test date`, `complete
+  blood count`); and refreshed `loadClientRecord(clientId)` when switching
+  to the `Client Record` tab in Consult.
+
 ## 2026-12-09 — Consult Composer Containment & Collapsible Navigation / Client Sidebars
 
 - **Consult Composer Containment**

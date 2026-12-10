@@ -34,11 +34,9 @@ data: `record_entries` split by kind into `conditions`, `medications`,
 `protocols`, `recent_labs` (last 10), and a `legacy_notes` bucket for
 entries recorded before "condition"/"medication" existed as kinds
 (these can't be reclassified after the fact — the module says so
-explicitly). It also pulls the latest questionnaire response (a flat
-question→answer blob, not structured fields) and the list of uploaded
-document filenames that finished extraction.
+explicitly). It also pulls all `lab` entries, current structured lab markers (`vault.get_clinical_state()`), the full latest questionnaire response (a flat question→answer blob, no character cap), and the list of uploaded document filenames that finished extraction.
 
-`PatientContext.as_query_text()` renders all of this as a compact text
+`PatientContext.as_query_text()` renders all of this as a text
 block used everywhere downstream — seed-query formation, per-hop
 relevance judgment, and final reasoning all condition on this, not just
 the raw question. Every field is stated explicitly even when empty
@@ -47,13 +45,14 @@ distinguish "checked, nothing there" from "wasn't looked at."
 
 A separate function, `load_relevant_documents(patient, practitioner_id,
 query_text, query_embedding=None)`, mutates `patient.uploaded_documents`
-in place with the client's uploaded-document chunks most relevant to the
-*current* question (`vault.search_client_documents`, top 8 chunks). Inside
+in place with the **full `extracted_text`** of every uploaded file that
+finished extraction (`extraction_status == "done"`), with no top-k filtering
+or character caps so no clinical or lab data is treated as irrelevant. Inside
 `me_consult`'s SSE `stream()`, `raw_question` is embedded **once** via
 `Role.EMBEDDER` and that single vector is shared concurrently across
-`load_relevant_documents`, `clinical_patterns.relevant_patterns_text`, and
-`two_stage_discover`/`seed_search.seed` (`ThreadPoolExecutor`), avoiding
-duplicate pre-stream Embedder calls and letting the SSE response open
+`clinical_patterns.relevant_patterns_text` and
+`two_stage_discover`/`seed_search.seed` while `load_relevant_documents`
+runs in parallel (`ThreadPoolExecutor`), letting the SSE response open
 immediately.
 
 ### Session handling and multi-turn continuity
@@ -75,10 +74,12 @@ Multi-turn continuity is split cleanly by stage:
   `decompose_query()` solely to resolve follow-up pronouns ("her", "that
   dose", "what else?") into standalone search queries — keeping embeddings
   sharp and per-hop prompts compact.
-- **Reasoner & Turbo** receive `reasoner_question`, which prefixes a
-  trimmed `initial_summary` (up to 2,500 chars), compacted 1-line
-  summaries of older turns (`history[:-2]`), and the last 2 turns
-  verbatim onto `raw_question` for full conversational prose continuity.
+- **Reasoner & Turbo** receive `reasoner_question`, which prefixes the
+  full `initial_summary` (explicitly labeled as a session-start snapshot
+  so live `Client context` takes precedence for labs or documents added
+  mid-consultation), compacted 1-line summaries of older turns
+  (`history[:-2]`), and the last 2 turns verbatim onto `raw_question` for
+  full conversational prose continuity.
 
 ### The two retrieval modes
 

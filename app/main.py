@@ -3587,8 +3587,11 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     )
     prior_parts = []
     if initial_summary:
-        trimmed_summary = initial_summary[:2500].rstrip() + ("…" if len(initial_summary) > 2500 else "")
-        prior_parts.append(f"Consultation Opening AI Briefing:\n{trimmed_summary}")
+        prior_parts.append(
+            "Consultation Opening AI Briefing (snapshot at session start — "
+            "for any labs, entries, or uploaded documents added since, use the live Client context):\n"
+            f"{initial_summary}"
+        )
     if history_block:
         prior_parts.append(f"Earlier in this consultation:\n{history_block}")
     context_prefix = "\n\n".join(prior_parts)
@@ -5088,8 +5091,10 @@ def _save_uploaded_file(
 _LAB_RESULT_MARKERS = (
     "reference range", "reference interval", "normal range", "out of range",
     "specimen", "collected", "lab report", "laboratory report", "test result",
+    "test date", "complete blood count", "biomarker",
     "panel", "mg/dl", "ng/ml", "miu/l", "iu/l", "mmol/l", "umol/l", "pg/ml",
-    "cells/mcl", "10^3/ul", "10^6/ul",
+    "ug/l", "µg/l", "pmol/l", "nmol/l", "g/l", "u/l",
+    "cells/mcl", "10^3/ul", "10^6/ul", "10^9/l", "10^12/l",
 )
 
 

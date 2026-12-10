@@ -28,12 +28,13 @@ retrieval (`app/patient/context.py`).
   `Role.CHECKER` call) both run via `app/main.py`'s `BackgroundTasks`,
   scheduled from `_save_uploaded_file()`, never inline in the upload
   request — an upload's HTTP response never waits on an LLM call.
-- **Per-client retrieval**: `client_document_chunks` (pgvector, this
-  domain's own small vector store, distinct from the shared library's
-  `chunk_embeddings`) lets `app/patient/context.py` pull only the
-  passages relevant to the current question out of a long-term client's
-  years of uploaded files, instead of concatenating full text into
-  every prompt.
+- **Full-record & lab retrieval in Consult**: `app/patient/context.py`
+  loads all `lab` entries, structured `client_clinical_state` markers
+  (`vault.get_clinical_state()`), full questionnaire answers, and the
+  complete `extracted_text` of every `extraction_status == "done"`
+  uploaded file (`load_relevant_documents()`), rather than truncating to
+  400-char headers or filtering out passages via top-k vector search.
+  (`client_document_chunks` is still populated best-effort at upload time.)
 - **Consult Draft Editor**: `reasoner.generate_session_document()`
   (`app/reasoning/reasoner.py`) is the one generation path, called from
   two different places (`_auto_draft_session_documents()` at session

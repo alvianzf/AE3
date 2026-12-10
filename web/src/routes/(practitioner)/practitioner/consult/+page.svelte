@@ -1172,7 +1172,7 @@
 			<button type="button" class:on={rightTab === 'drafts'} onclick={() => (rightTab = 'drafts')}>
 				Drafts
 			</button>
-			<button type="button" class:on={rightTab === 'record'} onclick={() => (rightTab = 'record')} disabled={!clientId}>
+			<button type="button" class:on={rightTab === 'record'} onclick={() => { rightTab = 'record'; loadClientRecord(clientId); }} disabled={!clientId}>
 				Client Record ({clientRecord.entries.length})
 			</button>
 		</div>

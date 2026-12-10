@@ -38,6 +38,7 @@ class PatientContext:
     medications: list[str] = field(default_factory=list)
     protocols: list[str] = field(default_factory=list)
     recent_labs: list[dict] = field(default_factory=list)
+    lab_state: list[dict] = field(default_factory=list)
     legacy_notes: list[dict] = field(default_factory=list)
     questionnaire_summary: str = ""
     # Filenames only — always present regardless of the current question,
@@ -73,6 +74,15 @@ class PatientContext:
             lines.append(f"Recent labs: {labs}")
         else:
             lines.append("Recent labs: none recorded")
+        if self.lab_state:
+            markers = []
+            for m in self.lab_state:
+                unit = f" {m['unit']}" if m.get("unit") else ""
+                ref = f" (ref {m['reference_range']})" if m.get("reference_range") else ""
+                flag = f" [{m['flag']}]" if m.get("flag") and m["flag"] != "unknown" else ""
+                trend = f" — {m['trend']}" if m.get("trend") and m["trend"] != "single" else ""
+                markers.append(f"{m['display_label']}: {m.get('value', '')}{unit}{ref}{flag}{trend}")
+            lines.append(f"Current lab markers: {'; '.join(markers)}")
         if self.legacy_notes:
             legacy = "; ".join(f"[{n['kind']}] {n['content']}" for n in self.legacy_notes)
             lines.append(f"Other recorded history/notes: {legacy}")
@@ -84,28 +94,10 @@ class PatientContext:
         else:
             lines.append("Uploaded documents on file: none")
         if self.uploaded_documents:
-            lines.append("Excerpts from uploaded documents relevant to the current question:")
+            lines.append("Uploaded document contents:")
             for doc in self.uploaded_documents:
                 lines.append(f"--- from {doc['name']} ---\n{doc['text']}")
         return "\n".join(lines)
-
-
-# How many most-recent lab entries count as "recent" — a config value would
-# be over-engineering for a single call site; hardcoded and named clearly
-# per CLAUDE.md's "hardcode until there's a real reason to configure it".
-_RECENT_LAB_COUNT = 10
-_MAX_QUESTIONNAIRE_CHARS = 2500
-
-# How many of the most relevant uploaded-document chunks to surface per
-# question (app/vault.py's search_client_documents) — question-scoped
-# retrieval, not a flat dump of every uploaded file's full text. That
-# flat-dump approach was the first fix tried here and didn't scale past
-# a client with a file or two (found live: a single 20K-char lab panel
-# alone ate ~5K tokens of every prompt, relevant or not) — a long-term
-# client with years of lab panels and prior documents needs retrieval,
-# the same reasoning the library's own chunk+embed+search already rests
-# on, just scoped to one client instead of the whole library.
-_RELEVANT_CHUNK_COUNT = 8
 
 
 def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext | None:
@@ -136,13 +128,12 @@ def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext 
     if response:
         answers = response.get("answers") or {}
         questionnaire_summary = "; ".join(f"{q}: {a}" for q, a in answers.items())
-        if len(questionnaire_summary) > _MAX_QUESTIONNAIRE_CHARS:
-            questionnaire_summary = questionnaire_summary[:_MAX_QUESTIONNAIRE_CHARS].rstrip() + "…"
 
     uploaded_document_names = [
         f["original_name"] for f in vault.list_uploaded_files(practitioner_id, client_id)
         if f.get("extraction_status") == "done"
     ]
+    lab_state = vault.get_clinical_state(practitioner_id, client_id)
 
     return PatientContext(
         client_id=client_id,
@@ -152,7 +143,8 @@ def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext 
         conditions=conditions,
         medications=medications,
         protocols=protocols,
-        recent_labs=labs[-_RECENT_LAB_COUNT:],
+        recent_labs=labs,
+        lab_state=lab_state,
         legacy_notes=legacy,
         questionnaire_summary=questionnaire_summary,
         uploaded_document_names=uploaded_document_names,
@@ -161,19 +153,20 @@ def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext 
 
 def load_relevant_documents(patient: PatientContext, practitioner_id: str, query_text: str,
                             query_embedding: list[float] | None = None) -> None:
-    """Mutates patient.uploaded_documents in place with the chunks most
-    relevant to `query_text`. Accepts an optional pre-computed
-    `query_embedding` so `me_consult` can embed `body.question` once and
-    share it across client-document search, clinical-pattern lookup, and
-    library seed search instead of placing three identical Embedder calls."""
-    if not patient.uploaded_document_names:
+    """Mutates patient.uploaded_documents in place with the full extracted text
+    of every uploaded file for this client.
+
+    In a clinical/functional-health setting, no uploaded lab report or client
+    document is treated as irrelevant or dropped via top-k filtering or
+    character caps — every successfully extracted file is included in full."""
+    files = [
+        f for f in vault.list_uploaded_files(practitioner_id, patient.client_id)
+        if f.get("extraction_status") == "done" and (f.get("extracted_text") or "").strip()
+    ]
+    if not files:
         return
-    if query_embedding is None:
-        from ..clients.llm_client import Role, get_client
-        try:
-            [query_embedding] = get_client(Role.EMBEDDER).embed([query_text])
-        except Exception:
-            return
-    hits = vault.search_client_documents(
-        practitioner_id, patient.client_id, query_embedding, top_k=_RELEVANT_CHUNK_COUNT)
-    patient.uploaded_documents = [{"name": h["file_name"], "text": h["text"]} for h in hits]
+
+    patient.uploaded_documents = [
+        {"name": f["original_name"], "text": f["extracted_text"]}
+        for f in files
+    ]
