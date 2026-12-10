@@ -493,7 +493,15 @@ def _strip_unsupported(text: str, unsupported: list[str]) -> str:
         ln for ln in text.split("\n")
         if ln.strip() and not re.match(r"^(?:[-*•]|\d+[.)])$", ln.strip())
     ]
-    return "\n".join(lines).strip()
+    # Drop orphaned Markdown headings whose body was stripped away.
+    cleaned: list[str] = []
+    for i, ln in enumerate(lines):
+        if re.match(r"^#{1,6}\s+", ln.strip()):
+            has_body = i + 1 < len(lines) and not re.match(r"^#{1,6}\s+", lines[i + 1].strip())
+            if not has_body:
+                continue
+        cleaned.append(ln)
+    return "\n".join(cleaned).strip()
 
 
 def _prep_and_check_duplicate(
@@ -3764,7 +3772,11 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
                     verdict = {"verdict": "weak", "unsupported": [],
                               "note": "No related material found in your library to check this against.",
                               "usage": {"input_tokens": 0, "output_tokens": 0}}
-            elif not traversal.accumulated:
+            elif not traversal.accumulated and not (
+                patient.uploaded_documents or patient.recent_labs or patient.lab_state
+                or patient.conditions or patient.medications or patient.protocols
+                or patient.questionnaire_summary
+            ):
                 reasoned = None
                 answer_text = (
                     "No source in the library answers this question, so I have nothing to "

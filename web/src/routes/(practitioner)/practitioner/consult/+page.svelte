@@ -39,6 +39,15 @@
 			window.localStorage.setItem('fhc_consult_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
 		}
 	}
+	let docPaneCollapsed = $state(
+		typeof window !== 'undefined' && window.localStorage.getItem('fhc_consult_doc_collapsed') === '1'
+	);
+	function toggleDocPane() {
+		docPaneCollapsed = !docPaneCollapsed;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('fhc_consult_doc_collapsed', docPaneCollapsed ? '1' : '0');
+		}
+	}
 	const EMPTY_DOCUMENTS = { clinician_note: null, client_report: null };
 	let documents = $state<Record<string, any>>({ ...EMPTY_DOCUMENTS });
 
@@ -892,7 +901,7 @@
 	<button type="button" class:on={activePane === 'doc'} onclick={() => (activePane = 'doc')} disabled={!sessionId}>Document</button>
 </div>
 
-<div class="chat-shell" class:focus-mode={focusMode} class:sidebar-collapsed={sidebarCollapsed}>
+<div class="chat-shell" class:focus-mode={focusMode} class:sidebar-collapsed={sidebarCollapsed} class:doc-collapsed={docPaneCollapsed}>
 	<aside class="cpane sidebar" class:active={activePane === 'sessions'}>
 		<div class="sidebar-block">
 			<div class="block-head"><Icon name="users" size={15} /><strong>Clients</strong></div>
@@ -990,6 +999,16 @@
 			{#if sidebarCollapsed && selectedClient}
 				<span class="chat-topbar-client">{selectedClient.name}</span>
 			{/if}
+			<button
+				type="button"
+				class="sidebar-collapse-btn doc-collapse-btn"
+				onclick={toggleDocPane}
+				aria-expanded={!docPaneCollapsed}
+				title={docPaneCollapsed ? 'Show Drafts & Client Record' : 'Hide Drafts & Client Record'}
+			>
+				<span>{docPaneCollapsed ? 'Drafts & Record' : 'Hide panel'}</span>
+				<Icon name="chevron" size={14} />
+			</button>
 		</div>
 		<div class="chat-thread" bind:this={threadEl}>
 			{#if loadingHistory}
@@ -1225,20 +1244,6 @@
 						</button>
 					</div>
 
-					{#if clientRecord.clinical_state?.length}
-						<div class="rec-section">
-							<h4>Active Biomarkers &amp; State</h4>
-							<ul class="rec-list">
-								{#each clientRecord.clinical_state as st}
-									<li>
-										<span class="rec-kind">{st.marker || st.kind || 'State'}</span>
-										<span class="rec-text">{st.value ?? st.summary ?? st.content ?? ''}</span>
-									</li>
-								{/each}
-							</ul>
-						</div>
-					{/if}
-
 					<div class="rec-section">
 						<h4>Entries &amp; Labs ({clientRecord.entries.length})</h4>
 						{#if clientRecord.entries.length === 0}
@@ -1356,8 +1361,6 @@
 	.rec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .45rem; }
 	.rec-list li { padding: .55rem .65rem; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
 	.rec-row-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: .25rem; }
-	.rec-kind { font-size: var(--text-xs); font-weight: 700; color: var(--accent-ink); display: block; margin-bottom: .15rem; }
-	.rec-text { margin: 0; font-size: var(--text-xs); color: var(--ink); line-height: 1.45; white-space: pre-wrap; }
 	.rec-md { font-size: var(--text-xs); color: var(--ink); line-height: 1.5; min-width: 0; }
 	.rec-md :global(h4) { font-size: 12px; font-weight: 700; color: var(--ink); margin: .45rem 0 .2rem; }
 	.rec-md :global(p) { margin: .3rem 0; }
@@ -1382,6 +1385,18 @@
 	.chat-shell.sidebar-collapsed:not(.focus-mode) > .sidebar {
 		display: none;
 	}
+	.chat-shell.doc-collapsed:not(.focus-mode) {
+		grid-template-columns: 230px minmax(0, 1fr);
+	}
+	.chat-shell.sidebar-collapsed.doc-collapsed:not(.focus-mode) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.chat-shell.doc-collapsed:not(.focus-mode) > .doc {
+		display: none;
+	}
+	.doc-collapse-btn { margin-left: auto; }
+	.doc-collapse-btn :global(svg) { transform: rotate(-90deg); transition: transform .15s; }
+	.chat-shell.doc-collapsed .doc-collapse-btn :global(svg) { transform: rotate(90deg); }
 	.chat-topbar {
 		flex: none; display: flex; align-items: center; gap: .6rem;
 		padding: .45rem var(--space-4); border-bottom: 1px solid var(--line);
@@ -1808,7 +1823,10 @@
 		.pane-tabs button:disabled { opacity: .5; cursor: not-allowed; }
 
 		.chat-shell { grid-template-columns: 1fr; height: 75dvh; min-height: 480px; gap: 0; position: relative; }
-		.chat-shell.sidebar-collapsed:not(.focus-mode) { grid-template-columns: 1fr; }
+		.chat-shell.sidebar-collapsed:not(.focus-mode),
+		.chat-shell.doc-collapsed:not(.focus-mode),
+		.chat-shell.sidebar-collapsed.doc-collapsed:not(.focus-mode) { grid-template-columns: 1fr; }
+		.chat-shell.doc-collapsed:not(.focus-mode) > .doc { display: flex; }
 		.chat-topbar { display: none; }
 		.cpane { display: none; }
 		.cpane.active { display: flex; }

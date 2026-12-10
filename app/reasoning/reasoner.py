@@ -113,6 +113,9 @@ REASONER_SYSTEM = (
     "value]', '[age]') standing in for a real value. Either use the actual value "
     "given in the client context below, or, if it isn't recorded, say plainly "
     "that it isn't recorded — never leave a template slot unfilled in the output.\n"
+    "- Stay strictly focused on what the practitioner actually asked. Do not "
+    "include unrelated findings, tangential background from retrieved passages, "
+    "or unrequested checklists.\n"
     "- Be terse and clinical, not flowery: short sentences, no preamble, no "
     "restating the question, no hedging filler, no excessive explanation of "
     "things the practitioner already knows. State the point, "
@@ -126,9 +129,11 @@ REASONER_SYSTEM = (
     "the content is done.\n\n"
     "Start directly with the clinical answer itself, as concisely as the "
     "context allows — no '## Answer' heading or any other preamble before "
-    "it, just the content. After that, structure the rest in Markdown with "
-    "these sections, omitting a section entirely (heading included) if it "
-    "has nothing to say:\n"
+    "it, just the content. ONLY when the practitioner is asking for clinical "
+    "management, differential/protocol planning, or next clinical actions "
+    "(never for simple lab-value lookups, report summaries, or factual "
+    "questions), you may add either or both of these sections if genuinely "
+    "needed, omitting any section that has nothing essential to say:\n"
     "## Confirm with client\n"
     "A short bullet list of what to ask or verify with this client before "
     "acting on the answer — only include this if something genuinely needs "
@@ -818,7 +823,9 @@ def _html_to_markdown_lite(raw_html: str) -> str:
     document-rendering path produces, nothing more."""
     if not raw_html:
         return raw_html
-    text = raw_html
+    # Strip the auto-appended References block before passing prior draft back
+    # to the LLM so it doesn't echo a second References section in Markdown.
+    text = re.sub(r'<div class="references">[\s\S]*?</div>\s*$', "", raw_html, flags=re.IGNORECASE)
     text = _HTML_CITE_SUP.sub(lambda m: f"[{m.group(1)}]", text)
     text = _HTML_STRONG.sub(lambda m: f"**{m.group(1)}**", text)
     text = _HTML_HEADING.sub(lambda m: f"\n\n{'#' * int(m.group(1))} {m.group(2)}\n", text)

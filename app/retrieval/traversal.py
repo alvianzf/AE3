@@ -100,7 +100,7 @@ def llm_judge_relevance(question: str, patient: PatientContext,
         f"[{i}] {_candidate_label(c)}" for i, c in enumerate(candidates)
     )
     prompt = (
-        f"Client context:\n{patient.as_query_text()}\n\n"
+        f"Client context:\n{patient.as_retrieval_text()}\n\n"
         f"Question: {question}\n\n"
         f"Already gathered (for context, not to be re-judged):\n{accumulated_text}\n\n"
         f"New candidates to judge:\n{candidates_text}"

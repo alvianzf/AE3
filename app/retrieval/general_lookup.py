@@ -66,7 +66,7 @@ def rerank(question: str, patient: PatientContext, candidates: list[dict]
         f"[{i}] [from {c['document_title']}] {c['text'][:400]}" for i, c in enumerate(candidates)
     )
     prompt = (
-        f"Client context:\n{patient.as_query_text()}\n\n"
+        f"Client context:\n{patient.as_retrieval_text()}\n\n"
         f"Question: {question}\n\n"
         f"Candidate passages to judge:\n{candidates_text}"
     )
@@ -124,7 +124,7 @@ def decompose_query(question: str, patient: PatientContext, recent_turns: str = 
         f"\n\nRecent conversation context (use to resolve follow-up references into standalone sub-queries):\n{recent_turns}"
         if recent_turns else ""
     )
-    prompt = f"Client context:\n{patient.as_query_text()}{recent_block}\n\nQuestion: {question}"
+    prompt = f"Client context:\n{patient.as_retrieval_text()}{recent_block}\n\nQuestion: {question}"
     try:
         result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
             DECOMPOSE_SYSTEM, prompt, DECOMPOSE_SCHEMA, max_tokens=2_048, extra_body=NO_THINKING)
@@ -144,7 +144,7 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
     pulled out so decompose_query()'s 1-3 sub-queries can each run this
     independently and have their results merged before rerank/cap."""
     search_query, query_usage = form_search_query(sub_question, patient)
-    patient_text = patient.as_query_text()
+    patient_text = patient.as_retrieval_text()
     query_text = f"{patient_text}\n\nQuestion: {search_query}" if patient_text else search_query
     # Keep raw_text unconditioned by patient labs/history so dense patient
     # context never dilutes exact question terms (e.g. '16-OH-E1', '2-OH-E1').

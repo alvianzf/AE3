@@ -124,6 +124,38 @@ class ClinicalStateTests(unittest.TestCase):
         summary = format_deterministic_consult_summary(history_data, "2026-11-25T00:00:00")
         self.assertNotIn("Tracked Lab Marker Trends", summary)
 
+    def test_apply_functional_flags_overrides_lab_normal_using_kb(self):
+        from unittest.mock import MagicMock
+        markers = [
+            {"label": "Ferritin", "value": "25", "unit": "ug/L",
+             "reference_range": "10-291", "flag": "in_range"},
+        ]
+        kb_passages = [
+            {"document_title": "Functional Iron Guide",
+             "text": "Optimal functional ferritin range is 50-100 ug/L."},
+        ]
+        mock_llm = MagicMock()
+        mock_llm.chat_json.return_value = ({
+            "markers": [
+                {"label": "Ferritin", "value": "25", "unit": "ug/L",
+                 "reference_range": "50-100 (functional; lab: 10-291)", "flag": "low"},
+            ]
+        }, {})
+        with patch("app.reasoning.clinical_state.get_client", return_value=mock_llm):
+            flagged = clinical_state.apply_functional_flags(markers, kb_passages=kb_passages)
+        self.assertEqual(flagged[0]["flag"], "low")
+        self.assertIn("functional", flagged[0]["reference_range"])
+
+    def test_apply_functional_flags_falls_back_when_kb_unavailable(self):
+        markers = [
+            {"label": "Ferritin", "value": "25", "unit": "ug/L",
+             "reference_range": "10-291", "flag": "in_range"},
+        ]
+        with patch("app.reasoning.clinical_state._fetch_functional_kb_passages",
+                   side_effect=RuntimeError("embedder down")):
+            flagged = clinical_state.apply_functional_flags(markers, practitioner_id=self.practitioner_id)
+        self.assertEqual(flagged, markers)
+
 
 if __name__ == "__main__":
     unittest.main()

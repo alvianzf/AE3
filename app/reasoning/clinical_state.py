@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 
-from .. import vault
+from .. import core_store, vault
 from ..clients.llm_client import NO_THINKING, Role, get_client
+from ..retrieval import pgvector_store
 
 _log = logging.getLogger(__name__)
 
@@ -73,6 +74,77 @@ def extract_lab_markers(content: str) -> tuple[list[dict], dict]:
     return result.get("markers") or [], usage
 
 
+FUNCTIONAL_FLAG_SYSTEM = (
+    "You evaluate extracted lab markers against **functional / optimal reference ranges** "
+    "from the practitioner's Knowledge Base passages provided below.\n\n"
+    "For each marker:\n"
+    "- If the Knowledge Base passages state a functional or optimal range for that marker "
+    "(matching or clearly convertible to the marker's unit), set `flag` to 'high', 'low', "
+    "or 'in_range' by comparing the marker's `value` against that functional/optimal range "
+    "— even if the conventional laboratory reference range marked it normal.\n"
+    "- When a functional range from the Knowledge Base is used, set `reference_range` to "
+    "`<functional_range> (functional)` (or `<functional_range> (functional; lab: <orig>)` if "
+    "a lab range was also present).\n"
+    "- If the Knowledge Base passages do NOT state a functional/optimal range for a marker, "
+    "keep the marker's existing `flag` and `reference_range` unchanged — never invent a "
+    "functional range from outside the provided Knowledge Base passages."
+)
+
+
+def _fetch_functional_kb_passages(markers: list[dict], practitioner_id: str | None = None) -> list[dict]:
+    if not markers:
+        return []
+    labels = ", ".join(m["label"] for m in markers[:25] if m.get("label"))
+    if not labels:
+        return []
+    query = f"functional optimal reference range for lab biomarkers: {labels}"
+    [emb] = get_client(Role.EMBEDDER).embed([query])
+    accessible = core_store.get_accessible_document_ids(practitioner_id) if practitioner_id else set()
+    return pgvector_store.search(emb, top_k=10, min_grade=1, accessible_private_ids=accessible)
+
+
+def apply_functional_flags(
+    markers: list[dict],
+    practitioner_id: str | None = None,
+    kb_passages: list[dict] | None = None,
+) -> list[dict]:
+    """Re-evaluate marker flags against functional/optimal ranges in the KB.
+
+    Best-effort: if KB lookup or LLM evaluation fails or returns no passages,
+    returns the original markers untouched."""
+    if not markers:
+        return markers
+    try:
+        passages = kb_passages if kb_passages is not None else _fetch_functional_kb_passages(markers, practitioner_id)
+    except Exception:
+        _log.debug("functional KB lookup skipped/failed", exc_info=True)
+        return markers
+    if not passages:
+        return markers
+
+    kb_block = "\n\n".join(
+        f"[{p.get('document_title', 'Source')}] {p.get('text', '')}"
+        for p in passages if p.get("text")
+    )
+    marker_lines = "\n".join(
+        f"- {m['label']}: {m.get('value', '')} {m.get('unit', '')} "
+        f"(lab ref: {m.get('reference_range', '') or 'none'}, lab flag: {m.get('flag', 'unknown')})"
+        for m in markers
+    )
+    prompt = (
+        f"Extracted lab markers:\n{marker_lines}\n\n"
+        f"Knowledge Base passages:\n---\n{kb_block}\n---"
+    )
+    try:
+        res, _usage = get_client(Role.CHECKER).chat_json(
+            FUNCTIONAL_FLAG_SYSTEM, prompt, EXTRACT_MARKERS_SCHEMA, extra_body=NO_THINKING)
+        updated = res.get("markers") or []
+        return updated if len(updated) == len(markers) else markers
+    except Exception:
+        _log.warning("functional lab flagging failed; keeping lab-printed flags", exc_info=True)
+        return markers
+
+
 def update_lab_state(practitioner_id: str, client_id: str, entry: dict) -> None:
     """Entry point for app/main.py's BackgroundTasks. Never raises — a
     logged failure here leaves client_clinical_state exactly as it was,
@@ -84,6 +156,7 @@ def update_lab_state(practitioner_id: str, client_id: str, entry: dict) -> None:
         _log.exception("lab-marker extraction failed for entry %s (client %s)",
                        entry.get("id"), client_id)
         return
+    markers = apply_functional_flags(markers, practitioner_id=practitioner_id)
     for m in markers:
         try:
             vault.upsert_clinical_state_marker(

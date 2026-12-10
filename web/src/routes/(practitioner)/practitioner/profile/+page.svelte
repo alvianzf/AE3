@@ -2,6 +2,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { PUBLIC_SITE_URL } from '$env/static/public';
 	import { api } from '$lib/api';
+	import { copyToClipboard } from '$lib/clipboard';
 	import { toast } from '$lib/stores/toast';
 	import TextField from '$lib/components/TextField.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -18,8 +19,8 @@
 	// no actual path to it.
 	const publicProfileUrl = $derived(p?.id ? `${PUBLIC_SITE_URL}/coach/${p.id}` : '');
 	async function copyPublicProfileLink() {
-		await navigator.clipboard.writeText(publicProfileUrl);
-		toast('Link copied.');
+		if (await copyToClipboard(publicProfileUrl)) toast('Link copied.');
+		else toast('Could not copy automatically — please copy the link manually.', 'alert');
 	}
 
 	// specs/v8 §8.3 — the profile-builder form the landing page's own

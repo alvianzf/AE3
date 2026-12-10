@@ -51,12 +51,7 @@ class PatientContext:
     uploaded_document_names: list[str] = field(default_factory=list)
     uploaded_documents: list[dict] = field(default_factory=list)
 
-    def as_query_text(self) -> str:
-        """A compact text block for conditioning an LLM call (seed search
-        query formation, per-hop relevance judgment, final reasoning) —
-        every one of those call sites should use this, not just the raw
-        question, per the clinical-safety requirement this module exists
-        for."""
+    def _format_text(self, *, include_documents: bool, max_questionnaire_chars: int | None = None) -> str:
         lines = [f"Client: {self.name}"]
         if self.dob:
             lines.append(f"DOB: {self.dob}")
@@ -88,16 +83,30 @@ class PatientContext:
             lines.append(f"Other recorded history/notes: {legacy}")
         else:
             lines.append("Other recorded history/notes: none recorded")
-        lines.append(f"Questionnaire responses: {self.questionnaire_summary or 'none recorded'}")
+        q_summary = self.questionnaire_summary
+        if max_questionnaire_chars and len(q_summary) > max_questionnaire_chars:
+            q_summary = q_summary[:max_questionnaire_chars].rstrip() + "…"
+        lines.append(f"Questionnaire responses: {q_summary or 'none recorded'}")
         if self.uploaded_document_names:
             lines.append(f"Uploaded documents on file: {', '.join(self.uploaded_document_names)}")
         else:
             lines.append("Uploaded documents on file: none")
-        if self.uploaded_documents:
+        if include_documents and self.uploaded_documents:
             lines.append("Uploaded document contents:")
             for doc in self.uploaded_documents:
                 lines.append(f"--- from {doc['name']} ---\n{doc['text']}")
         return "\n".join(lines)
+
+    def as_query_text(self) -> str:
+        """Full patient context including complete uploaded documents and lab
+        reports — used by Reasoner and Checker so no clinical data is lost."""
+        return self._format_text(include_documents=True)
+
+    def as_retrieval_text(self) -> str:
+        """Compact patient context for search-query formation, embedding, and
+        reranking — keeps conditions, medications, protocols, and structured
+        lab markers without dumping multi-page raw PDFs into every retrieval call."""
+        return self._format_text(include_documents=False, max_questionnaire_chars=1500)
 
 
 def get_patient_context(practitioner_id: str, client_id: str) -> PatientContext | None:

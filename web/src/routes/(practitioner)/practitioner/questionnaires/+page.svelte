@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { get, post, patch } from '$lib/api';
+	import { copyToClipboard } from '$lib/clipboard';
 	import { toast } from '$lib/stores/toast';
 	import DataTable from '$lib/components/DataTable.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
@@ -244,8 +245,8 @@
 	}
 
 	async function copyLink() {
-		await navigator.clipboard.writeText(linkUrl);
-		toast('Link copied.');
+		if (await copyToClipboard(linkUrl)) toast('Link copied.');
+		else toast('Could not copy automatically — please copy the link manually.', 'alert');
 	}
 
 </script>

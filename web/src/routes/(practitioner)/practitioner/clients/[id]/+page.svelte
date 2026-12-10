@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { PUBLIC_API_BASE } from '$env/static/public';
 	import { get, post, del } from '$lib/api';
+	import { copyToClipboard } from '$lib/clipboard';
 	import { toast } from '$lib/stores/toast';
 	import Icon from '$lib/components/Icon.svelte';
 	import Button from '$lib/components/Button.svelte';
@@ -98,8 +99,8 @@
 		return `${window.location.origin}/intake/${l.token}`;
 	}
 	async function copyLinkUrl(l: any) {
-		await navigator.clipboard.writeText(linkUrl(l));
-		toast('Link copied.');
+		if (await copyToClipboard(linkUrl(l))) toast('Link copied.');
+		else toast('Could not copy automatically — please copy the link manually.', 'alert');
 	}
 
 	let uploadLinkUrl = $state('');
@@ -116,8 +117,8 @@
 		}
 	}
 	async function copyUploadLink() {
-		await navigator.clipboard.writeText(uploadLinkUrl);
-		toast('Link copied.');
+		if (await copyToClipboard(uploadLinkUrl)) toast('Link copied.');
+		else toast('Could not copy automatically — please copy the link manually.', 'alert');
 	}
 
 	// Before this, the only way a file reached a client's record was the
@@ -139,11 +140,15 @@
 	}
 
 	async function reloadRecord() {
-		const r = await get(fetch, `/me/clients/${data.client.id}/record`).catch(() => null);
+		const [r, f] = await Promise.all([
+			get(fetch, `/me/clients/${data.client.id}/record`).catch(() => null),
+			get(fetch, `/me/clients/${data.client.id}/files`).catch(() => null)
+		]);
 		if (r) {
 			entries = r.entries ?? [];
 			clinicalState = r.clinical_state ?? [];
 		}
+		if (f) files = f;
 	}
 
 	async function handleFiles(picked: File[]) {
@@ -264,10 +269,16 @@
 	}
 	let entries = $state<any[]>(data.record?.entries ?? []);
 	let clinicalState = $state<any[]>(data.record?.clinical_state ?? []);
+	let files = $state<any[]>(data.files ?? []);
 	let entryKind = $state('lab');
 	let entryContent = $state('');
 	let addingEntry = $state(false);
 	let deletingEntry = $state<string | null>(null);
+	let recordCategory = $state<string>('all');
+	let showAddForm = $state(false);
+	let showUploadZone = $state(false);
+	let showAllMarkers = $state(false);
+	let expandedEntries = $state<Record<string, boolean>>({});
 
 	const groupedEntries = $derived.by(() => {
 		const map: Record<string, any[]> = {};
@@ -277,6 +288,21 @@
 		}
 		return map;
 	});
+	const flaggedMarkers = $derived(clinicalState.filter((m: any) => m.flag === 'high' || m.flag === 'low'));
+	const normalMarkers = $derived(clinicalState.filter((m: any) => m.flag !== 'high' && m.flag !== 'low'));
+	const visibleCategories = $derived(
+		recordCategory === 'all' ? CATEGORY_ORDER : CATEGORY_ORDER.filter((c) => c === recordCategory)
+	);
+	const intakeQuestions = $derived(
+		(data.intake?.questionnaire?.questions ?? []).filter((q: any) => q.input_type !== 'info')
+	);
+	function toggleExpandEntry(id: string) {
+		expandedEntries = { ...expandedEntries, [id]: !expandedEntries[id] };
+	}
+	function openRecordCategory(cat: string) {
+		active = 'record';
+		recordCategory = cat;
+	}
 
 	async function addEntry(e: Event) {
 		e.preventDefault();
@@ -373,12 +399,107 @@
 	</div>
 
 	{#if active === 'overview'}
+		<div class="summary-grid">
+			<button type="button" class="summary-card" onclick={() => openRecordCategory('conditions')}>
+				<span class="sc-num">{groupedEntries.conditions?.length ?? 0}</span>
+				<span class="sc-label">Conditions</span>
+			</button>
+			<button type="button" class="summary-card" onclick={() => openRecordCategory('meds')}>
+				<span class="sc-num">{groupedEntries.meds?.length ?? 0}</span>
+				<span class="sc-label">Medications</span>
+			</button>
+			<button type="button" class="summary-card" class:warn={flaggedMarkers.length > 0} onclick={() => openRecordCategory('lab')}>
+				<span class="sc-num">{flaggedMarkers.length}</span>
+				<span class="sc-label">Flagged Labs</span>
+			</button>
+			<button type="button" class="summary-card" onclick={() => openRecordCategory('documents')}>
+				<span class="sc-num">{files.length}</span>
+				<span class="sc-label">Documents</span>
+			</button>
+			<button type="button" class="summary-card" onclick={() => (active = 'sessions')}>
+				<span class="sc-num">{data.sessions?.length ?? 0}</span>
+				<span class="sc-label">Sessions</span>
+			</button>
+		</div>
+
+		<div class="rail-section card-section">
+			<div class="section-head">
+				<h2>Uploaded Documents ({files.length})</h2>
+				<Button variant="outlined" onclick={() => { active = 'record'; showUploadZone = true; }}>Upload file</Button>
+			</div>
+			{#if !files.length}
+				<p class="hint">No documents uploaded yet — upload files in the Record tab or directly in Consult.</p>
+			{:else}
+				<ul class="compact-list">
+					{#each files as f (f.id)}
+						<li class="compact-row">
+							<a href={fileUrl(f.id)} target="_blank" rel="noopener" class="entry-file-link">{f.original_name}</a>
+							<div class="row-meta">
+								{#if f.ai_doc_type}
+									<Chip tone="accent">{DOC_TYPE_LABELS[f.ai_doc_type] ?? f.ai_doc_type}</Chip>
+								{:else if f.category === 'lab'}
+									<Chip tone="accent">Lab report</Chip>
+								{:else if f.extraction_status === 'failed'}
+									<Chip tone="neutral">Unreadable</Chip>
+								{/if}
+								<span class="hint">{f.uploaded_at?.slice(0, 10) ?? ''}</span>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+
+		<div class="rail-section card-section">
+			<div class="section-head">
+				<h2>Intake Links ({links.length})</h2>
+				<div class="link-actions">
+					<Button variant="outlined" onclick={() => (showSendPicker = !showSendPicker)}>Send an intake form</Button>
+					<Button variant="outlined" onclick={createUploadLink} loading={creatingUploadLink}>Get upload link</Button>
+				</div>
+			</div>
+			{#if showSendPicker}
+				<div class="send-picker">
+					{#if !followupQuestionnaires.length}
+						<p class="hint">No follow-up intake forms yet — create one on the <a href="/practitioner/questionnaires">Intake</a> page first.</p>
+					{:else}
+						<Select label="Intake form" bind:value={selectedQuestionnaireId}
+							options={followupQuestionnaires.map((q: any) => ({ value: q.id, label: q.title }))} />
+						<Button onclick={sendQuestionnaire} loading={sendingQuestionnaire} disabled={!selectedQuestionnaireId}>Create link</Button>
+					{/if}
+				</div>
+			{/if}
+			{#if uploadLinkUrl}
+				<p class="hint link-text">{uploadLinkUrl} <button type="button" class="copy-btn" onclick={copyUploadLink}>Copy</button></p>
+			{/if}
+			{#if !links.length}
+				<p class="hint">No links sent yet.</p>
+			{:else}
+				<ul class="compact-list">
+					{#each links as l (l.token)}
+						<li class="compact-row">
+							<div class="row-meta">
+								<strong>{l.kind === 'upload' ? 'Upload link' : 'Intake link'}</strong>
+								<span class="pill" class:final={l.status === 'submitted'}>{l.status === 'submitted' ? 'Submitted' : 'Open'}</span>
+								<span class="hint">{l.created_at?.slice(0, 10) ?? ''}</span>
+							</div>
+							{#if l.status !== 'submitted'}
+								<button type="button" class="copy-btn" onclick={() => copyLinkUrl(l)}>Copy link</button>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+
 		{#if data.intake?.response}
-			<div class="rail-section intake-panel">
-				<h2>Intake Response</h2>
-				<p class="hint">Submitted {data.intake.response.submitted_at?.slice(0, 10) ?? ''}</p>
+			<details class="rail-section intake-panel" open={intakeQuestions.length <= 6}>
+				<summary class="intake-summary">
+					<span>Intake Response ({intakeQuestions.length} items)</span>
+					<span class="hint">Submitted {data.intake.response.submitted_at?.slice(0, 10) ?? ''}</span>
+				</summary>
 				<ul class="list intake-answers">
-					{#each (data.intake.questionnaire?.questions ?? []).filter((q: any) => q.input_type !== 'info') as q (q.id)}
+					{#each intakeQuestions as q (q.id)}
 						<li class="intake-answer">
 							<div class="iq-prompt">{q.prompt}</div>
 							{#if q.input_type === 'repeater'}
@@ -408,88 +529,100 @@
 						{/each}
 					</ul>
 				{/if}
-			</div>
+			</details>
 		{:else}
-			<p class="hint">No intake response yet — send a link below to get started.</p>
+			<p class="hint">No intake response yet — send a link above to get started.</p>
+		{/if}
+	{:else if active === 'record'}
+		<div class="record-toolbar">
+			<div class="filter-pills">
+				<button type="button" class:on={recordCategory === 'all'} onclick={() => (recordCategory = 'all')}>
+					All ({entries.length})
+				</button>
+				{#each CATEGORY_ORDER as cat}
+					{#if groupedEntries[cat]?.length}
+						<button type="button" class:on={recordCategory === cat} onclick={() => (recordCategory = cat)}>
+							{CATEGORY_LABELS[cat]} ({groupedEntries[cat].length})
+						</button>
+					{/if}
+				{/each}
+			</div>
+			<div class="record-actions">
+				<Button variant="outlined" onclick={() => (showAddForm = !showAddForm)}>{showAddForm ? 'Hide form' : '+ Add entry'}</Button>
+				<Button variant="outlined" onclick={() => (showUploadZone = !showUploadZone)}>{showUploadZone ? 'Hide upload' : 'Upload file'}</Button>
+			</div>
+		</div>
+
+		{#if showAddForm}
+			<div class="rail-section card-section">
+				<form class="entry-form" onsubmit={addEntry}>
+					<Select label="Kind" bind:value={entryKind} disabled={addingEntry}
+						options={Object.entries(KIND_LABELS).filter(([v]) => v !== 'document').map(([value, label]) => ({ value, label }))} />
+					<TextField label="Details" type="textarea" bind:value={entryContent} required disabled={addingEntry}
+						placeholder="e.g. Fasting glucose 92 mg/dL, 2026-09-14" />
+					<Button type="submit" loading={addingEntry}>Add to record</Button>
+				</form>
+			</div>
 		{/if}
 
-		<div class="rail-section"><h2>Intake Links</h2>
-			<div class="link-actions">
-				<Button variant="outlined" onclick={() => (showSendPicker = !showSendPicker)}>Send an intake form</Button>
-				<Button variant="outlined" onclick={createUploadLink} loading={creatingUploadLink}>Get upload link</Button>
+		{#if showUploadZone}
+			<div class="rail-section">
+				<label class="dropzone" class:drag-over={dragOver} use:fileDrop={handleFiles}
+					ondragenter={() => (dragOver = true)} ondragleave={() => (dragOver = false)} ondrop={() => (dragOver = false)}>
+					<Icon name="upload" size={18} />
+					<span>{uploadingFile ? 'Uploading…' : 'Drag files here, or click to choose'}</span>
+					<span class="hint">Labs, imaging, referrals, anything for this client — AI reads it, sorts it in below.</span>
+					<input bind:this={fileInput} type="file" multiple onchange={onFilesPicked} disabled={uploadingFile} hidden />
+				</label>
 			</div>
-			{#if showSendPicker}
-				<div class="send-picker">
-					{#if !followupQuestionnaires.length}
-						<p class="hint">No follow-up intake forms yet — create one on the <a href="/practitioner/questionnaires">Intake</a> page first.</p>
-					{:else}
-						<Select label="Intake form" bind:value={selectedQuestionnaireId}
-							options={followupQuestionnaires.map((q: any) => ({ value: q.id, label: q.title }))} />
-						<Button onclick={sendQuestionnaire} loading={sendingQuestionnaire} disabled={!selectedQuestionnaireId}>Create link</Button>
-					{/if}
-				</div>
-			{/if}
-			{#if uploadLinkUrl}
-				<p class="hint link-text">{uploadLinkUrl} <button type="button" class="copy-btn" onclick={copyUploadLink}>Copy</button></p>
-			{/if}
-			{#if !links.length}
-				<p class="hint">No links sent yet.</p>
-			{:else}
-				<ul class="list doc-list">
-					{#each links as l (l.token)}
-						<li>
-							{l.kind === 'upload' ? 'Upload link' : 'Intake link'}
-							<span class="pill" class:final={l.status === 'submitted'}>{l.status === 'submitted' ? 'Submitted' : 'Open'}</span>
-							<span class="hint">{l.created_at ?? ''}</span>
-							{#if l.status !== 'submitted'}
-								<button type="button" class="copy-btn" onclick={() => copyLinkUrl(l)}>Copy link</button>
-							{/if}
-						</li>
-					{/each}
-				</ul>
-			{/if}
-		</div>
-	{:else if active === 'record'}
-		<div class="rail-section">
-			<h2>Add to record</h2>
-			<form class="entry-form" onsubmit={addEntry}>
-				<Select label="Kind" bind:value={entryKind} disabled={addingEntry}
-					options={Object.entries(KIND_LABELS).filter(([v]) => v !== 'document').map(([value, label]) => ({ value, label }))} />
-				<TextField label="Details" type="textarea" bind:value={entryContent} required disabled={addingEntry}
-					placeholder="e.g. Fasting glucose 92 mg/dL, 2026-09-14" />
-				<Button type="submit" loading={addingEntry}>Add to record</Button>
-			</form>
-
-			<label class="dropzone" class:drag-over={dragOver} use:fileDrop={handleFiles}
-				ondragenter={() => (dragOver = true)} ondragleave={() => (dragOver = false)} ondrop={() => (dragOver = false)}>
-				<Icon name="upload" size={18} />
-				<span>{uploadingFile ? 'Uploading…' : 'Drag files here, or click to choose'}</span>
-				<span class="hint">Labs, imaging, referrals, anything for this client — AI reads it, sorts it in below.</span>
-				<input bind:this={fileInput} type="file" multiple onchange={onFilesPicked} disabled={uploadingFile} hidden />
-			</label>
-		</div>
+		{/if}
 
 		{#if !entries.length}
 			<p class="hint">Nothing recorded yet — conditions, medications, labs, and documents added here shape what the consult pipeline considers when answering.</p>
 		{:else}
-			{#each CATEGORY_ORDER as cat}
+			{#each visibleCategories as cat}
 				{#if groupedEntries[cat]?.length}
 					<div class="rail-section category-section">
-						<h2>{CATEGORY_LABELS[cat]}</h2>
+						<h2>{CATEGORY_LABELS[cat]} ({groupedEntries[cat].length})</h2>
 						{#if cat === 'lab' && clinicalState.length}
-							<ul class="list markers">
-								{#each clinicalState as m (m.id)}
-									<li class="marker">
-										<span class="marker-name">{m.display_label}</span>
-										<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}</span>
-										<Chip tone={markerTone(m.flag)}>{m.flag === 'in_range' ? 'In range' : m.flag === 'unknown' ? 'Unflagged' : m.flag}</Chip>
-										{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
-									</li>
-								{/each}
-							</ul>
+							<div class="markers-panel">
+								{#if flaggedMarkers.length}
+									<div class="markers-subhead">Flagged ({flaggedMarkers.length})</div>
+									<ul class="list markers">
+										{#each flaggedMarkers as m (m.id)}
+											<li class="marker">
+												<span class="marker-name">{m.display_label}</span>
+												<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}{#if m.reference_range} <span class="hint">({m.reference_range})</span>{/if}</span>
+												<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
+												{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
+											</li>
+										{/each}
+									</ul>
+								{/if}
+								{#if normalMarkers.length}
+									<button type="button" class="toggle-markers-btn" onclick={() => (showAllMarkers = !showAllMarkers)}>
+										{showAllMarkers ? 'Hide' : 'Show'} {normalMarkers.length} in-range / unflagged marker{normalMarkers.length === 1 ? '' : 's'}
+									</button>
+									{#if showAllMarkers}
+										<ul class="list markers normal-markers">
+											{#each normalMarkers as m (m.id)}
+												<li class="marker">
+													<span class="marker-name">{m.display_label}</span>
+													<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}{#if m.reference_range} <span class="hint">({m.reference_range})</span>{/if}</span>
+													<Chip tone={markerTone(m.flag)}>{m.flag === 'in_range' ? 'In range' : 'Unflagged'}</Chip>
+													{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
+												</li>
+											{/each}
+										</ul>
+									{/if}
+								{/if}
+							</div>
 						{/if}
 						<ul class="list entries">
 							{#each groupedEntries[cat] as e (e.id)}
+								{@const rawBody = e.file?.ai_summary || entryText(e.content)}
+								{@const isLong = rawBody.length > 280}
+								{@const expanded = !!expandedEntries[e.id]}
 								<li class="entry">
 									<div class="er">
 										{#if e.file}
@@ -506,10 +639,13 @@
 										<span class="hint">{e.created_at?.slice(0, 10)}</span>
 										<button type="button" class="remove" onclick={() => removeEntry(e.id)} disabled={deletingEntry === e.id} title="Remove">×</button>
 									</div>
-									{#if e.file?.ai_summary}
-										<div class="record-md answer ai-summary">{@html renderAnswerHtml(formatClientRecordMarkdown(e.file.ai_summary))}</div>
-									{:else}
-										<div class="record-md answer content">{@html renderAnswerHtml(formatClientRecordMarkdown(entryText(e.content)))}</div>
+									<div class="record-md answer" class:clamped={isLong && !expanded}>
+										{@html renderAnswerHtml(formatClientRecordMarkdown(isLong && !expanded ? rawBody.slice(0, 280) + '…' : rawBody))}
+									</div>
+									{#if isLong}
+										<button type="button" class="show-more-btn" onclick={() => toggleExpandEntry(e.id)}>
+											{expanded ? 'Show less' : 'Show more'}
+										</button>
 									{/if}
 									{#if e.file?.ai_highlights?.length}
 										<ul class="highlights">
@@ -661,4 +797,68 @@
 	.trend { font-size: var(--text-xs); font-weight: 650; color: var(--muted); }
 	.trend-rising { color: var(--warn); }
 	.trend-falling { color: var(--accent-ink); }
+
+	.summary-grid {
+		display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+		gap: var(--space-3); margin-bottom: var(--space-5);
+	}
+	.summary-card {
+		display: flex; flex-direction: column; align-items: flex-start; gap: .15rem;
+		padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--r);
+		background: var(--panel); cursor: pointer; text-align: left;
+		transition: border-color .12s, background .12s;
+	}
+	.summary-card:hover { border-color: var(--accent-ink); background: var(--panel-2); }
+	.summary-card.warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+	.sc-num { font-size: 1.25rem; font-weight: 750; color: var(--ink); font-variant-numeric: tabular-nums; }
+	.sc-label { font-size: var(--text-xs); color: var(--muted); font-weight: 600; }
+
+	.card-section {
+		padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--r-lg);
+		background: var(--panel);
+	}
+	.section-head {
+		display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+		flex-wrap: wrap; margin-bottom: var(--space-3);
+	}
+	.section-head h2 { margin: 0; }
+	.compact-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
+	.compact-row {
+		display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap;
+		padding: .5rem .7rem; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2);
+	}
+	.row-meta { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+
+	.intake-summary {
+		display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+		cursor: pointer; font-weight: 700; font-size: var(--text-sm); color: var(--ink);
+		list-style: none;
+	}
+	.intake-summary::-webkit-details-marker { display: none; }
+
+	.record-toolbar {
+		display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+		flex-wrap: wrap; margin-bottom: var(--space-4);
+	}
+	.filter-pills { display: flex; gap: .35rem; flex-wrap: wrap; }
+	.filter-pills button {
+		border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+		border-radius: 999px; padding: .3rem .7rem; font: inherit; font-size: var(--text-xs);
+		font-weight: 600; cursor: pointer;
+	}
+	.filter-pills button.on {
+		background: var(--accent-soft, #eef2ff); color: var(--accent-ink);
+		border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+	}
+	.record-actions { display: flex; gap: .45rem; flex-wrap: wrap; }
+
+	.markers-panel { margin-bottom: var(--space-4); display: grid; gap: .45rem; }
+	.markers-subhead { font-size: var(--text-xs); font-weight: 700; color: var(--warn); text-transform: uppercase; letter-spacing: .04em; }
+	.toggle-markers-btn, .show-more-btn {
+		justify-self: start; border: none; background: none; padding: .2rem 0;
+		color: var(--accent-ink); font: inherit; font-size: var(--text-xs); font-weight: 650;
+		cursor: pointer;
+	}
+	.toggle-markers-btn:hover, .show-more-btn:hover { text-decoration: underline; }
+	.normal-markers { margin-top: .25rem; }
 </style>

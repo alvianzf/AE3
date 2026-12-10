@@ -71,7 +71,7 @@ def form_search_query(question: str, patient: PatientContext, recent_turns: str 
         f"\n\nRecent conversation context (use only to resolve pronouns/follow-ups in the question):\n{recent_turns}"
         if recent_turns else ""
     )
-    prompt = f"Client context:\n{patient.as_query_text()}{recent_block}\n\nQuestion: {question}"
+    prompt = f"Client context:\n{patient.as_retrieval_text()}{recent_block}\n\nQuestion: {question}"
     try:
         result, usage = get_client(Role.ANSWER_ENGINE).chat_json(
             SEARCH_QUERY_SYSTEM, prompt, SEARCH_QUERY_SCHEMA, max_tokens=2_048, extra_body=NO_THINKING)

@@ -3,7 +3,7 @@ import { get } from '$lib/api';
 export const ssr = false;
 
 export async function load({ fetch, params }) {
-	const [client, sessions, documents, intake, record, links, questionnaires] = await Promise.all([
+	const [client, sessions, documents, intake, record, links, questionnaires, files] = await Promise.all([
 		get(fetch, `/me/clients/${params.id}`),
 		get(fetch, `/me/clients/${params.id}/sessions`).catch(() => []),
 		get(fetch, `/me/clients/${params.id}/documents`).catch(() => []),
@@ -19,7 +19,8 @@ export async function load({ fetch, params }) {
 		// journey redesign: sending a follow-up used to mean leaving the
 		// client entirely, going to the separate Questionnaires page, and
 		// re-finding this same client in a dropdown there.
-		get(fetch, `/me/questionnaires`).catch(() => [])
+		get(fetch, `/me/questionnaires`).catch(() => []),
+		get(fetch, `/me/clients/${params.id}/files`).catch(() => [])
 	]);
-	return { client, sessions, documents, intake, record, links, questionnaires };
+	return { client, sessions, documents, intake, record, links, questionnaires, files };
 }

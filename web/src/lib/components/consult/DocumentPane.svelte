@@ -135,16 +135,29 @@
 
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 	let savingState = $state<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle');
+	let lastSelfSavedContent: string | undefined;
+	let lastDocKey = '';
 
 	$effect(() => {
 		// Tracked deps: kind, sessionId, and this document's own content —
 		// any of the three changing means the editor must load different
-		// content, not keep typing into what's already there.
+		// content, unless it's just the echo of our own autosave.
 		const doc = documents[kind];
+		const key = `${sessionId}:${kind}`;
+		const nextContent = doc?.content || '';
 		const inst = storeGet(editor);
-		isHydrating = true;
-		inst.commands.setContent(doc?.content || '', { emitUpdate: false });
-		isHydrating = false;
+
+		if (key === lastDocKey && nextContent === lastSelfSavedContent) {
+			return;
+		}
+		lastDocKey = key;
+		lastSelfSavedContent = undefined;
+
+		if (inst.getHTML() !== nextContent) {
+			isHydrating = true;
+			inst.commands.setContent(nextContent, { emitUpdate: false });
+			isHydrating = false;
+		}
 		savingState = 'idle';
 	});
 
@@ -159,9 +172,15 @@
 				`/me/clients/${clientId}/sessions/${sessionId}/documents/${kind}`,
 				{ content: html, status: nextStatus }
 			);
+			lastSelfSavedContent = saved?.content ?? html;
 			documents[kind] = saved;
-			savingState = 'saved';
-			dirty = false;
+			// Only clear dirty/mark saved if the user didn't type more while the PUT was in flight.
+			if (inst.getHTML() === html) {
+				savingState = 'saved';
+				dirty = false;
+			} else {
+				savingState = 'pending';
+			}
 		} catch {
 			savingState = 'error';
 		}
