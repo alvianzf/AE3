@@ -15,6 +15,87 @@
 	let { data } = $props();
 	const q = $derived(data.questionnaire);
 
+	type Lang = 'en' | 'nl' | 'fr';
+	const I18N: Record<Lang, Record<string, string>> = {
+		en: {
+			invalidTitle: "This link isn't valid",
+			invalidHint: 'Check that you copied the whole link, or ask your practitioner for a new one.',
+			doneTitle: 'All set',
+			doneHint: 'This has been submitted. You can close this page now.',
+			uploadTitle: 'Upload your results',
+			uploadHint: "Add one or more files. You can come back to this link any time before you're done.",
+			uploading: 'Uploading…',
+			dropMany: 'Drag files here, or click to choose',
+			dropOne: 'Drag a file here, or click to choose…',
+			finishing: 'Finishing…',
+			doneBtn: 'Done',
+			attachTitle: 'Attach any documents',
+			attachHint: "Lab results, previous reports, anything that'll help your practitioner — optional.",
+			skipBtn: 'Skip',
+			saving: 'Saving…',
+			saved: 'Saved — come back any time before you submit.',
+			other: 'Other',
+			specify: 'Please specify',
+			otherSpecify: 'Other — please specify',
+			addRow: '+ Add row',
+			submitting: 'Submitting…',
+			submit: 'Submit'
+		},
+		nl: {
+			invalidTitle: 'Deze link is niet geldig',
+			invalidHint: 'Controleer of u de volledige link heeft gekopieerd, of vraag uw behandelaar om een nieuwe.',
+			doneTitle: 'Klaar',
+			doneHint: 'Uw gegevens zijn verzonden. U kunt deze pagina nu sluiten.',
+			uploadTitle: 'Upload uw resultaten',
+			uploadHint: 'Voeg een of meer bestanden toe. U kunt altijd naar deze link terugkeren voordat u klaar bent.',
+			uploading: 'Uploaden…',
+			dropMany: 'Sleep bestanden hierheen of klik om te kiezen',
+			dropOne: 'Sleep een bestand hierheen of klik om te kiezen…',
+			finishing: 'Afronden…',
+			doneBtn: 'Klaar',
+			attachTitle: 'Documenten bijvoegen',
+			attachHint: 'Labuitslagen, eerdere rapporten, alles wat uw behandelaar helpt — optioneel.',
+			skipBtn: 'Overslaan',
+			saving: 'Opslaan…',
+			saved: 'Opgeslagen — u kunt altijd terugkomen voordat u verzendt.',
+			other: 'Anders',
+			specify: 'Specificeer alstublieft',
+			otherSpecify: 'Anders — specificeer alstublieft',
+			addRow: '+ Rij toevoegen',
+			submitting: 'Verzenden…',
+			submit: 'Verzenden'
+		},
+		fr: {
+			invalidTitle: "Ce lien n'est pas valide",
+			invalidHint: 'Vérifiez que vous avez copié le lien complet, ou demandez un nouveau lien à votre praticien.',
+			doneTitle: 'Tout est prêt',
+			doneHint: 'Vos réponses ont été envoyées. Vous pouvez fermer cette page.',
+			uploadTitle: 'Téléversez vos résultats',
+			uploadHint: 'Ajoutez un ou plusieurs fichiers. Vous pouvez revenir sur ce lien à tout moment avant de terminer.',
+			uploading: 'Téléversement…',
+			dropMany: 'Glissez des fichiers ici, ou cliquez pour choisir',
+			dropOne: 'Glissez un fichier ici, ou cliquez pour choisir…',
+			finishing: 'Finalisation…',
+			doneBtn: 'Terminé',
+			attachTitle: 'Joindre des documents',
+			attachHint: "Résultats d'analyses, anciens comptes rendus, tout ce qui peut aider votre praticien — facultatif.",
+			skipBtn: 'Passer',
+			saving: 'Enregistrement…',
+			saved: 'Enregistré — vous pouvez revenir à tout moment avant d’envoyer.',
+			other: 'Autre',
+			specify: 'Veuillez préciser',
+			otherSpecify: 'Autre — veuillez préciser',
+			addRow: '+ Ajouter une ligne',
+			submitting: 'Envoi…',
+			submit: 'Envoyer'
+		}
+	};
+	let selectedLang = $state<Lang | null>(null);
+	const lang = $derived<Lang>(
+		selectedLang ?? (q?.language === 'nl' || q?.language === 'fr' ? q.language : 'en')
+	);
+	const t = $derived(I18N[lang]);
+
 	// text/number/date/choice/multi_choice round-trip exactly the same way
 	// (vault.py stores answers_json as opaque JSON either way). A repeater
 	// answer is an array of row-objects keyed by column name; an "Other"
@@ -252,29 +333,34 @@
 <div class="shell">
 	{#if data.state === 'invalid'}
 		<div class="card">
-			<h1>This link isn't valid</h1>
-			<p class="hint">Check that you copied the whole link, or ask your practitioner for a new one.</p>
+			<h1>{t.invalidTitle}</h1>
+			<p class="hint">{t.invalidHint}</p>
 		</div>
 	{:else if submitted}
 		<div class="card">
-			<h1>All set</h1>
-			<p class="hint">This has been submitted. You can close this page now.</p>
+			<h1>{t.doneTitle}</h1>
+			<p class="hint">{t.doneHint}</p>
 		</div>
 	{:else if data.state === 'active'}
 		<div class="card">
-			{#if data.practitioner_name}
-				<div class="letterhead">
+			<div class="letterhead">
+				<div class="letterhead-id">
 					{#if data.practitioner_logo_path}<img src={data.practitioner_logo_path} alt="" />{/if}
-					<span>{data.practitioner_name}</span>
+					{#if data.practitioner_name}<span>{data.practitioner_name}</span>{/if}
 				</div>
-			{/if}
+				<select class="lang-select" aria-label="Language" value={lang} onchange={(e) => (selectedLang = (e.target as HTMLSelectElement).value as Lang)}>
+					<option value="en">EN</option>
+					<option value="nl">NL</option>
+					<option value="fr">FR</option>
+				</select>
+			</div>
 
 			{#if data.kind === 'upload'}
-				<h1>Upload your results</h1>
-				<p class="hint">Add one or more files. You can come back to this link any time before you're done.</p>
+				<h1>{t.uploadTitle}</h1>
+				<p class="hint">{t.uploadHint}</p>
 				<label class="dropzone" class:drag-over={dragOver} use:fileDrop={uploadFiles}
 					ondragenter={() => (dragOver = true)} ondragleave={() => (dragOver = false)} ondrop={() => (dragOver = false)}>
-					{uploading ? 'Uploading…' : 'Drag files here, or click to choose'}
+					{uploading ? t.uploading : t.dropMany}
 					<input type="file" multiple onchange={onFilesPicked} disabled={uploading} hidden />
 				</label>
 				{#if uploadedFiles.length}
@@ -283,14 +369,14 @@
 					</ul>
 				{/if}
 				<button class="submit-btn" onclick={finishUpload} disabled={submitting || !uploadedFiles.length}>
-					{submitting ? 'Finishing…' : 'Done'}
+					{submitting ? t.finishing : t.doneBtn}
 				</button>
 			{:else if q && stage === 'attach'}
-				<h1>Attach any documents</h1>
-				<p class="hint">Lab results, previous reports, anything that'll help your practitioner — optional.</p>
+				<h1>{t.attachTitle}</h1>
+				<p class="hint">{t.attachHint}</p>
 				<label class="dropzone" class:drag-over={dragOver} use:fileDrop={uploadFiles}
 					ondragenter={() => (dragOver = true)} ondragleave={() => (dragOver = false)} ondrop={() => (dragOver = false)}>
-					{uploading ? 'Uploading…' : 'Drag files here, or click to choose'}
+					{uploading ? t.uploading : t.dropMany}
 					<input type="file" multiple onchange={onFilesPicked} disabled={uploading} hidden />
 				</label>
 				{#if uploadedFiles.length}
@@ -299,11 +385,11 @@
 					</ul>
 				{/if}
 				<button class="submit-btn" onclick={finishAttach} disabled={uploading}>
-					{uploadedFiles.length ? 'Done' : 'Skip'}
+					{uploadedFiles.length ? t.doneBtn : t.skipBtn}
 				</button>
 			{:else if q}
 				<h1>{q.title}</h1>
-				<p class="save-hint">{saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved — come back any time before you submit.' : ''}</p>
+				<p class="save-hint">{saveState === 'saving' ? t.saving : saveState === 'saved' ? t.saved : ''}</p>
 				<form onsubmit={submitQuestionnaire}>
 					{#each sections as section (section.theme)}
 						<div class="section">
@@ -326,12 +412,12 @@
 												{#if question.allow_other}
 													<button type="button" class="pill" class:selected={!!others[`${question.id}:on`]}
 														onclick={() => (others = { ...others, [`${question.id}:on`]: others[`${question.id}:on`] ? '' : '1' })}>
-														Other
+														{t.other}
 													</button>
 												{/if}
 											</div>
 											{#if question.allow_other && others[`${question.id}:on`]}
-												<input type="text" placeholder="Please specify" bind:value={others[question.id]} />
+												<input type="text" placeholder={t.specify} bind:value={others[question.id]} />
 											{/if}
 										{:else if question.input_type === 'multi_choice'}
 											<div class="pills">
@@ -343,7 +429,7 @@
 												{/each}
 											</div>
 											{#if question.allow_other}
-												<input type="text" placeholder="Other — please specify" bind:value={others[question.id]} />
+												<input type="text" placeholder={t.otherSpecify} bind:value={others[question.id]} />
 											{/if}
 										{:else if question.input_type === 'repeater'}
 											<div class="repeater">
@@ -370,7 +456,7 @@
 													</tbody>
 												</table>
 												{#if !question.fixed_rows}
-													<button type="button" class="add-row" onclick={() => addRow(question.id, question.columns)}>+ Add row</button>
+													<button type="button" class="add-row" onclick={() => addRow(question.id, question.columns)}>{t.addRow}</button>
 												{/if}
 											</div>
 										{:else if question.input_type === 'number'}
@@ -383,7 +469,7 @@
 												ondragenter={() => (questionDragOver = { ...questionDragOver, [question.id]: true })}
 												ondragleave={() => (questionDragOver = { ...questionDragOver, [question.id]: false })}
 												ondrop={() => (questionDragOver = { ...questionDragOver, [question.id]: false })}>
-												Drag a file here, or click to choose…
+												{t.dropOne}
 												<input id="q-{question.id}" type="file" multiple onchange={(e) => onQuestionFilePicked(question.id, e)} hidden />
 											</label>
 											{#if stagedQuestionFiles[question.id]?.length}
@@ -405,7 +491,7 @@
 							{/each}
 						</div>
 					{/each}
-					<button class="submit-btn" type="submit" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit'}</button>
+					<button class="submit-btn" type="submit" disabled={submitting}>{submitting ? t.submitting : t.submit}</button>
 				</form>
 			{/if}
 		</div>
@@ -418,8 +504,10 @@
 	h1 { margin: 0 0 var(--space-3); font-size: var(--text-lg, 1.3rem); }
 	.hint { color: var(--muted); font-size: var(--text-sm); }
 
-	.letterhead { display: flex; align-items: center; gap: .6rem; margin-bottom: var(--space-4); padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); font-weight: 650; font-size: var(--text-sm); }
+	.letterhead { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: var(--space-4); padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); font-weight: 650; font-size: var(--text-sm); }
+	.letterhead-id { display: flex; align-items: center; gap: .6rem; }
 	.letterhead img { width: 2rem; height: 2rem; object-fit: contain; border-radius: 6px; }
+	.lang-select { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--ink); border-radius: var(--r); padding: .2rem .45rem; font: inherit; font-size: var(--text-xs); font-weight: 650; cursor: pointer; }
 
 	.save-hint { min-height: 1.2em; color: var(--muted); font-size: var(--text-xs); margin: 0 0 var(--space-3); }
 	form { display: grid; gap: var(--space-6); }

@@ -162,6 +162,8 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(f"Postgres unreachable after 60s: {last}")
     # No separate retry loop — Postgres reachability is already confirmed
     # by core_store.ensure_schema()'s retry above.
+    from . import default_questionnaires
+    default_questionnaires.ensure_default_initial_questionnaires()
     pgvector_store.ensure_schema()
     auth.ensure_bootstrap_admin()
     # vault.ensure_schema() is what applies schema migrations (e.g. the
@@ -2783,6 +2785,7 @@ class QuestionnaireIn(BaseModel):
     title: str
     questions: list[dict]
     kind: str = "followup"
+    language: str = "en"
 
 
 @app.get("/api/admin/questionnaires")
@@ -2813,7 +2816,7 @@ def admin_create_questionnaire(body: QuestionnaireIn,
                                admin: dict = Depends(auth.require_admin)) -> dict:
     try:
         return core_store.create_questionnaire(
-            body.title, body.questions, admin["id"], kind=body.kind)
+            body.title, body.questions, admin["id"], kind=body.kind, language=body.language)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
@@ -2823,7 +2826,8 @@ def admin_edit_questionnaire(questionnaire_id: str, body: QuestionnaireIn,
                              admin: dict = Depends(auth.require_admin)) -> dict:
     try:
         return core_store.edit_questionnaire(
-            questionnaire_id, body.title, body.questions, admin["id"], kind=body.kind)
+            questionnaire_id, body.title, body.questions, admin["id"],
+            kind=body.kind, language=body.language)
     except ValueError as exc:
         if "unknown questionnaire:" in str(exc):
             raise HTTPException(404, "no such questionnaire") from exc
@@ -3009,7 +3013,7 @@ def me_create_questionnaire(
     try:
         return core_store.create_questionnaire(
             body.title, body.questions, session["id"],
-            practitioner_id=session["id"], kind=body.kind)
+            practitioner_id=session["id"], kind=body.kind, language=body.language)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -3030,9 +3034,11 @@ def me_edit_questionnaire(
     try:
         if vault.has_questionnaire_responses(practitioner_id, questionnaire_id):
             return core_store.edit_questionnaire(
-                questionnaire_id, body.title, body.questions, practitioner_id, kind=body.kind)
+                questionnaire_id, body.title, body.questions, practitioner_id,
+                kind=body.kind, language=body.language)
         return core_store.update_questionnaire_in_place(
-            questionnaire_id, body.title, body.questions, practitioner_id, kind=body.kind)
+            questionnaire_id, body.title, body.questions, practitioner_id,
+            kind=body.kind, language=body.language)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -4325,7 +4331,7 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
     through the same headless-Chromium approach scraper.py already uses,
     so this needs no new dependency."""
     practitioner_id = session["id"]
-    _owned_session(practitioner_id, client_id, session_id)
+    sess = _owned_session(practitioner_id, client_id, session_id)
     doc = vault.get_document(practitioner_id, session_id, kind)
     if doc is None:
         raise HTTPException(404, "no such document")
@@ -4376,6 +4382,10 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
     practitioner_name = html.escape(practitioner.get("name") or "")
     client_name = html.escape(client["name"]) if client and client.get("name") else ""
     generated_on = datetime.now().strftime("%B %-d, %Y")
+    topic_raw = (sess.get("title") or sess.get("last_question") or "Consultation").strip()
+    if len(topic_raw) > 120:
+        topic_raw = topic_raw[:117].rstrip() + "..."
+    consultation_topic = html.escape(topic_raw)
 
     # Palette and type match a real finalized client report the practice
     # already sends by hand (a DUTCH hormone-panel write-up) — #214F3D is
@@ -4395,31 +4405,47 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
     if kind == "client_report":
         try:
             markers = vault.get_clinical_state(practitioner_id, client_id) or []
-            if markers:
+            flagged_markers = [
+                m for m in markers
+                if str(m.get("flag") or "").lower() in ("high", "low", "abnormal", "out_of_range", "critical")
+            ]
+            if flagged_markers:
                 rows_html = []
-                for m in markers[:12]:
+                for m in flagged_markers[:12]:
                     lbl = html.escape(str(m.get("display_label") or m.get("label") or ""))
                     val = html.escape(str(m.get("value") or ""))
                     unit = html.escape(str(m.get("unit") or ""))
                     flag = str(m.get("flag") or "").lower()
-                    is_alert = flag in ("high", "low", "abnormal", "out_of_range", "critical")
-                    badge_cls = "alert" if is_alert else "normal"
-                    badge_txt = html.escape(flag.upper()) if flag else "OK"
+                    badge_txt = html.escape(flag.upper())
                     rows_html.append(
                         f'<div class="marker-row">'
                         f'<span class="marker-name">{lbl}</span>'
                         f'<span class="marker-val">{val} {unit}'
-                        f'<span class="marker-flag {badge_cls}">{badge_txt}</span></span>'
+                        f'<span class="marker-flag alert">{badge_txt}</span></span>'
                         f'</div>'
                     )
                 snapshot_html = (
                     '<div class="marker-snapshot">'
-                    '<div class="marker-snapshot-title">Tracked Biomarkers Snapshot</div>'
+                    '<div class="marker-snapshot-title">Flagged Biomarkers Snapshot</div>'
                     f'<div class="marker-grid">{"".join(rows_html)}</div>'
                     '</div>'
                 )
         except Exception:
             snapshot_html = ""
+
+    summary_rows = [
+        f'<tr><th>Date</th><td>{generated_on}</td></tr>',
+        f'<tr><th>Consultation Topic</th><td>{consultation_topic}</td></tr>',
+    ]
+    if client_name:
+        summary_rows.insert(1, f'<tr><th>Client</th><td>{client_name}</td></tr>')
+    if practitioner_name:
+        summary_rows.append(f'<tr><th>Practitioner</th><td>{practitioner_name}</td></tr>')
+    summary_table_html = (
+        '<table class="summary-table">'
+        f'{"".join(summary_rows)}'
+        '</table>'
+    )
 
     page_html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
         body {{ font-family: {_SANS}; color: {_INK}; margin: 0; padding: 0 56px; }}
@@ -4447,6 +4473,12 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
         .content td, .content th {{ border: 1px solid {_RULE}; padding: 7px 10px; vertical-align: top; }}
         .content th {{ background: #e8f1eb; color: {_ACCENT}; font-weight: 700; text-align: left; }}
         .content tr:nth-child(even) td {{ background: #f8fbf9; }}
+        .summary-table {{ width: 100%; border-collapse: collapse; margin: 0 0 22px; font-size: 12.5px;
+            border: 1px solid {_RULE}; border-radius: 6px; overflow: hidden; }}
+        .summary-table th {{ width: 165px; text-align: left; padding: 7px 12px; background: {_TINT};
+            color: {_ACCENT}; font-weight: 700; border-bottom: 1px solid {_RULE}; vertical-align: top; }}
+        .summary-table td {{ padding: 7px 12px; color: {_INK}; border-bottom: 1px solid {_RULE}; vertical-align: top; }}
+        .summary-table tr:last-child th, .summary-table tr:last-child td {{ border-bottom: none; }}
         .marker-snapshot {{ margin: 0 0 22px; padding: 14px 16px; background: #f7faf8;
             border: 1px solid {_RULE}; border-radius: 8px; page-break-inside: avoid; }}
         .marker-snapshot-title {{ font-size: 11px; font-weight: 700; letter-spacing: .06em;
@@ -4474,6 +4506,7 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
             <div class="doc-title">{_DOCUMENT_KIND_LABEL.get(kind, kind)}</div>
             <div class="doc-subject">{("Prepared for " + client_name + " &middot; ") if client_name else ""}{generated_on}</div>
         </div>
+        {summary_table_html}
         {snapshot_html}
         <div class="content">{document_html}</div>
     </body></html>"""
@@ -4495,12 +4528,16 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
 
     footer_bits = " &middot; ".join(b for b in (practitioner_name, f"Prepared for {client_name}" if client_name else "") if b)
     footer_html = f"""
-        <div style="width:100%; font-family:{_SANS}; font-size:9px; color:{_MUTED};
-            padding:0 56px; display:flex; justify-content:space-between; align-items:center;
-            border-top:1px solid {_RULE}; padding-top:6px;">
-            <span>{footer_bits}</span>
-            <span>Confidential &mdash; not for redistribution</span>
-            <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+        <div style="width:100%; font-family:{_SANS}; font-size:8.5px; color:{_MUTED};
+            padding:6px 56px 0; border-top:1px solid {_RULE}; box-sizing:border-box;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span>{footer_bits}</span>
+                <span>Confidential &mdash; not for redistribution</span>
+                <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+            </div>
+            <div style="margin-top:3px; font-size:8px; color:{_MUTED};">
+                Disclaimer: This report is for informational and educational purposes only and does not constitute medical advice, diagnosis, or treatment.
+            </div>
         </div>"""
 
     from playwright.sync_api import sync_playwright
@@ -4511,7 +4548,7 @@ def me_download_document_pdf(client_id: str, session_id: str, kind: str,
             page.set_content(page_html, wait_until="load")
             pdf_bytes = page.pdf(
                 format="A4", print_background=True,
-                margin={"top": "90px", "bottom": "70px", "left": "0", "right": "0"},
+                margin={"top": "90px", "bottom": "80px", "left": "0", "right": "0"},
                 display_header_footer=True, header_template=header_html,
                 footer_template=footer_html,
             )

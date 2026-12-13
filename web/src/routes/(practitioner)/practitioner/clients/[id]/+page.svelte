@@ -277,7 +277,6 @@
 	let recordCategory = $state<string>('all');
 	let showAddForm = $state(false);
 	let showUploadZone = $state(false);
-	let showAllMarkers = $state(false);
 	let expandedEntries = $state<Record<string, boolean>>({});
 
 	const groupedEntries = $derived.by(() => {
@@ -289,7 +288,6 @@
 		return map;
 	});
 	const flaggedMarkers = $derived(clinicalState.filter((m: any) => m.flag === 'high' || m.flag === 'low'));
-	const normalMarkers = $derived(clinicalState.filter((m: any) => m.flag !== 'high' && m.flag !== 'low'));
 	const visibleCategories = $derived(
 		recordCategory === 'all' ? CATEGORY_ORDER : CATEGORY_ORDER.filter((c) => c === recordCategory)
 	);
@@ -584,38 +582,19 @@
 				{#if groupedEntries[cat]?.length}
 					<div class="rail-section category-section">
 						<h2>{CATEGORY_LABELS[cat]} ({groupedEntries[cat].length})</h2>
-						{#if cat === 'lab' && clinicalState.length}
+						{#if cat === 'lab' && flaggedMarkers.length}
 							<div class="markers-panel">
-								{#if flaggedMarkers.length}
-									<div class="markers-subhead">Flagged ({flaggedMarkers.length})</div>
-									<ul class="list markers">
-										{#each flaggedMarkers as m (m.id)}
-											<li class="marker">
-												<span class="marker-name">{m.display_label}</span>
-												<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}{#if m.reference_range} <span class="hint">({m.reference_range})</span>{/if}</span>
-												<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
-												{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
-											</li>
-										{/each}
-									</ul>
-								{/if}
-								{#if normalMarkers.length}
-									<button type="button" class="toggle-markers-btn" onclick={() => (showAllMarkers = !showAllMarkers)}>
-										{showAllMarkers ? 'Hide' : 'Show'} {normalMarkers.length} in-range / unflagged marker{normalMarkers.length === 1 ? '' : 's'}
-									</button>
-									{#if showAllMarkers}
-										<ul class="list markers normal-markers">
-											{#each normalMarkers as m (m.id)}
-												<li class="marker">
-													<span class="marker-name">{m.display_label}</span>
-													<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}{#if m.reference_range} <span class="hint">({m.reference_range})</span>{/if}</span>
-													<Chip tone={markerTone(m.flag)}>{m.flag === 'in_range' ? 'In range' : 'Unflagged'}</Chip>
-													{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
-												</li>
-											{/each}
-										</ul>
-									{/if}
-								{/if}
+								<div class="markers-subhead">Flagged ({flaggedMarkers.length})</div>
+								<ul class="list markers">
+									{#each flaggedMarkers as m (m.id)}
+										<li class="marker">
+											<span class="marker-name">{m.display_label}</span>
+											<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}{#if m.reference_range} <span class="hint">({m.reference_range})</span>{/if}</span>
+											<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
+											{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
+										</li>
+									{/each}
+								</ul>
 							</div>
 						{/if}
 						<ul class="list entries">

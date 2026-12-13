@@ -15,17 +15,25 @@ per-practitioner vault — a questionnaire's *definition* isn't clinical
 content, only a client's *answers* to it are).
 
 Tables: `questionnaires` (id, title, version, is_active, created_by,
-created_at, `practitioner_id` nullable, `kind`, `archived`) and
+created_at, `practitioner_id` nullable, `kind`, `language`, `archived`) and
 `questionnaire_questions` (id, questionnaire_id, ordinal, prompt,
 input_type, options_json, theme, `maps_to`).
 
 - **`practitioner_id IS NULL`** marks the admin-curated **site default**.
-  Any Pro practitioner can view it (`_own_or_admin_default_questionnaire_or_404`
-  in `app/main.py`) but never edit it — edit routes 404 on it regardless of
-  what the UI offers. A practitioner gets their own editable copy via
-  **Duplicate** (`core_store.duplicate_questionnaire`), which always creates
-  the copy under the caller's own `practitioner_id`, even when duplicating
-  the default.
+  At boot (`app/main.py` `lifespan`), `default_questionnaires.ensure_default_initial_questionnaires()`
+  idempotently seeds the 11-section *Initial Health Questionnaire (for Women)*
+  in English (`en`), Dutch (`nl`), and French (`fr`) as `kind="initial"`
+  site defaults if none exist for each language.
+  Any Pro practitioner can view them (`_own_or_admin_default_questionnaire_or_404`
+  in `app/main.py`) but never edit them directly — edit routes 404 on
+  site defaults regardless of what the UI offers. A practitioner gets
+  their own editable copy via **Duplicate** / **Duplicate & Edit**
+  (`core_store.duplicate_questionnaire`), which always creates the copy
+  under the caller's own `practitioner_id`, even when duplicating a default.
+- **`language`**: `"en"` (English), `"nl"` (Dutch), or `"fr"` (French)
+  (`QUESTIONNAIRE_LANGUAGES` in `core_store.py`, default `"en"`). Controls
+  the localized UI chrome on `/intake/[token]` (with an in-page language
+  selector override).
 - **Practitioner-owned** questionnaires (`practitioner_id` set) are private
   to that practitioner — `list_questionnaires`/`get_questionnaire` never let
   one practitioner see another's.
@@ -335,7 +343,8 @@ Three storage layers, split by who can see the data:
   exclusivity gate), `created_by` (TEXT), `created_at` (TEXT),
   `practitioner_id` (TEXT, FK → `practitioners.id`, NULL = site
   default), `kind` (TEXT, `'initial'`|`'followup'`, default
-  `'followup'`), `archived` (BOOLEAN, default FALSE).
+  `'followup'`), `language` (TEXT, `'en'`|`'nl'`|`'fr'`, default `'en'`),
+  `archived` (BOOLEAN, default FALSE).
 - `questionnaire_questions`: `id` (TEXT PK), `questionnaire_id` (TEXT,
   FK), `ordinal` (INTEGER), `prompt` (TEXT), `input_type` (TEXT — one of
   `QUESTION_TYPES`: `text`/`number`/`date`/`choice`/`multi_choice`/

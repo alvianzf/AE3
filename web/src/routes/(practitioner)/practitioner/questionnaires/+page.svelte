@@ -44,6 +44,8 @@
 	// qKind toggles what submitting a link for THIS questionnaire does —
 	// see app/core_store.py's QUESTIONNAIRE_KINDS.
 	let qKind = $state<'initial' | 'followup'>('followup');
+	let language = $state<'en' | 'nl' | 'fr'>('en');
+	const LANGUAGE_LABELS: Record<string, string> = { en: 'English', nl: 'Dutch', fr: 'French' };
 	// Set when editing an existing questionnaire; null means "New
 	// questionnaire". Editing always creates a new version rather than
 	// mutating in place (core_store.edit_questionnaire).
@@ -98,6 +100,7 @@
 		viewOnly = false;
 		title = '';
 		qKind = 'followup';
+		language = 'en';
 		questions = [blankQuestion()];
 		open = true;
 	}
@@ -109,6 +112,7 @@
 			editingId = full.id;
 			title = full.title;
 			qKind = full.kind === 'initial' ? 'initial' : 'followup';
+			language = (full.language === 'nl' || full.language === 'fr') ? full.language : 'en';
 			questions = (full.questions ?? []).map((qq: any) => ({
 				key: crypto.randomUUID(),
 				prompt: qq.prompt,
@@ -171,7 +175,7 @@
 		try {
 			const result = await post(
 				fetch, editingId ? `/me/questionnaires/${editingId}/edit` : '/me/questionnaires',
-				{ title, kind: qKind, questions: payload }
+				{ title, kind: qKind, language, questions: payload }
 			);
 			if (!editingId) {
 				toast('Intake form created.');
@@ -201,6 +205,21 @@
 			await post(fetch, `/me/questionnaires/${q.id}/duplicate`, {});
 			toast('Duplicated.');
 			await invalidateAll();
+		} catch (err: any) {
+			toast(err.message, 'alert');
+		} finally {
+			duplicating = null;
+		}
+	}
+
+	async function duplicateAndEdit() {
+		if (!editingId) return;
+		duplicating = editingId;
+		try {
+			const copy = await post(fetch, `/me/questionnaires/${editingId}/duplicate`, {});
+			await invalidateAll();
+			await openEdit(copy);
+			toast('Created an editable copy.');
 		} catch (err: any) {
 			toast(err.message, 'alert');
 		} finally {
@@ -266,7 +285,7 @@
 		Show archived
 	</label>
 	<DataTable
-		columns={[{ key: 'title', label: 'Title', sortable: true }, { key: 'owner', label: 'Owner' }, { key: 'kind', label: 'Kind' }, { key: 'version', label: 'Version' }, { key: 'actions', label: '' }]}
+		columns={[{ key: 'title', label: 'Title', sortable: true }, { key: 'owner', label: 'Owner' }, { key: 'kind', label: 'Kind' }, { key: 'language', label: 'Language' }, { key: 'version', label: 'Version' }, { key: 'actions', label: '' }]}
 		rows={(data.questionnaires ?? []).filter((q: any) => showArchived || !q.archived)}
 		empty="You haven't created an intake form yet — your clients see the site default until you do."
 	>
@@ -274,6 +293,7 @@
 			<td>{q.title}{#if q.archived}<span class="pill archived">Archived</span>{/if}</td>
 			<td>{isMine(q) ? 'Yours' : 'Site default'}</td>
 			<td>{q.kind === 'initial' ? 'New client' : 'Follow-up'}</td>
+			<td>{LANGUAGE_LABELS[q.language ?? 'en'] ?? 'English'}</td>
 			<td>{q.version}</td>
 			<td class="actions">
 				{#if isMine(q)}
@@ -297,7 +317,7 @@
 
 <Dialog bind:open title={viewOnly ? title : editingId ? 'Edit intake form' : 'New intake form'} wide>
 	{#if viewOnly}
-		<p class="hint">The site default — read-only. Create your own above to override it for your clients.</p>
+		<p class="hint">The site default — read-only. Click "Duplicate & Edit" below to create your own editable copy.</p>
 	{/if}
 	<form onsubmit={save} id="qn-form" inert={viewOnly}>
 		<TextField label="Title" bind:value={title} required disabled={viewOnly} />
@@ -307,6 +327,14 @@
 			<select id="qn-kind" bind:value={qKind} disabled={viewOnly} onchange={onKindChange}>
 				<option value="followup">An existing client (follow-up)</option>
 				<option value="initial">Someone with no client record yet (new intake)</option>
+			</select>
+		</div>
+		<div class="field">
+			<label for="qn-lang">Language</label>
+			<select id="qn-lang" bind:value={language} disabled={viewOnly}>
+				<option value="en">English</option>
+				<option value="nl">Dutch (Nederlands)</option>
+				<option value="fr">French (Français)</option>
 			</select>
 		</div>
 		{#if qKind === 'initial'}
@@ -371,6 +399,7 @@
 		<Button variant="outlined" onclick={() => (previewOpen = true)}>Preview</Button>
 		{#if viewOnly}
 			<Button variant="ghost" onclick={() => (open = false)}>Close</Button>
+			<Button onclick={duplicateAndEdit} loading={duplicating === editingId}>Duplicate & Edit</Button>
 		{:else}
 			<Button variant="ghost" onclick={() => (open = false)}>Cancel</Button>
 			<Button onclick={save} loading={submitting}>{editingId ? 'Save' : 'Create'}</Button>

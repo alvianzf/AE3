@@ -191,6 +191,8 @@ def ensure_schema() -> None:
             -- already sent or answered is affected.
             ALTER TABLE questionnaires ADD COLUMN IF NOT EXISTS
                 archived BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE questionnaires ADD COLUMN IF NOT EXISTS
+                language TEXT NOT NULL DEFAULT 'en';
             -- Which new-client field (if any) this question's answer fills
             -- in on submission of an 'initial'-kind questionnaire — NULL for
             -- every ordinary question. Lets the backend read the client's
@@ -1182,6 +1184,7 @@ def practitioner_stats(practitioner_id: str) -> dict:
 # was attached, not the file bytes themselves.
 QUESTION_TYPES = ("text", "number", "date", "choice", "multi_choice", "info", "repeater", "file")
 QUESTIONNAIRE_KINDS = ("initial", "followup")
+QUESTIONNAIRE_LANGUAGES = ("en", "nl", "fr")
 # Which new-client field a question's answer maps to, for an 'initial'-kind
 # questionnaire's submission — see questionnaire_questions.maps_to above.
 MAPS_TO_FIELDS = ("client_name", "client_email", "client_dob", "client_country")
@@ -1279,11 +1282,14 @@ def _replace_questions(conn, questionnaire_id: str, questions: list[dict]) -> No
 def _insert_questionnaire(
     title: str, version: int, created_by: str, questions: list[dict],
     practitioner_id: str | None = None, kind: str = "followup",
+    language: str = "en",
 ) -> str:
     """Insert a new questionnaire version and deactivate every other one in
     the same scope — one active questionnaire per practitioner_id (NULL
     being the admin-curated global default), not one active questionnaire
     globally."""
+    if language not in QUESTIONNAIRE_LANGUAGES:
+        raise ValueError(f"unknown questionnaire language: {language}")
     _validate_questions(questions, kind)
     # No longer deactivates every other questionnaire in scope — a
     # practitioner can have as many active questionnaires (of either kind)
@@ -1299,9 +1305,9 @@ def _insert_questionnaire(
     with core_connection() as conn:
         conn.execute(
             "INSERT INTO questionnaires (id, title, version, is_active, "
-            "created_by, created_at, practitioner_id, kind) "
-            "VALUES (%s, %s, %s, TRUE, %s, %s, %s, %s)",
-            (questionnaire_id, title, version, created_by, _now(), practitioner_id, kind),
+            "created_by, created_at, practitioner_id, kind, language) "
+            "VALUES (%s, %s, %s, TRUE, %s, %s, %s, %s, %s)",
+            (questionnaire_id, title, version, created_by, _now(), practitioner_id, kind, language),
         )
         _replace_questions(conn, questionnaire_id, questions)
     return questionnaire_id
@@ -1310,16 +1316,17 @@ def _insert_questionnaire(
 def create_questionnaire(
     title: str, questions: list[dict], created_by: str,
     practitioner_id: str | None = None, kind: str = "followup",
+    language: str = "en",
 ) -> dict:
     questionnaire_id = _insert_questionnaire(
-        title, 1, created_by, questions, practitioner_id, kind)
+        title, 1, created_by, questions, practitioner_id, kind, language)
     log(created_by, "questionnaire created", questionnaire_id)
     return get_questionnaire(questionnaire_id)
 
 
 def edit_questionnaire(
     questionnaire_id: str, title: str, questions: list[dict], created_by: str,
-    kind: str | None = None,
+    kind: str | None = None, language: str | None = None,
 ) -> dict:
     """Create a new version rather than mutate the one clients already
     answered against. The new version supersedes specifically the old
@@ -1332,14 +1339,15 @@ def edit_questionnaire(
     replaces, and keeps the same kind unless a new one is given."""
     with core_connection() as conn:
         old = conn.execute(
-            "SELECT version, practitioner_id, kind, is_active FROM questionnaires WHERE id = %s",
+            "SELECT version, practitioner_id, kind, language, is_active FROM questionnaires WHERE id = %s",
             (questionnaire_id,),
         ).fetchone()
     if old is None:
         raise ValueError(f"unknown questionnaire: {questionnaire_id}")
     new_id = _insert_questionnaire(
         title, old["version"] + 1, created_by, questions, old["practitioner_id"],
-        kind if kind is not None else old["kind"])
+        kind if kind is not None else old["kind"],
+        language if language is not None else (old.get("language") or "en"))
     if old["is_active"]:
         with core_connection() as conn:
             conn.execute(
@@ -1352,7 +1360,7 @@ def edit_questionnaire(
 
 def update_questionnaire_in_place(
     questionnaire_id: str, title: str, questions: list[dict], created_by: str,
-    kind: str | None = None,
+    kind: str | None = None, language: str | None = None,
 ) -> dict:
     """The edit path for the common case: nobody has answered this
     questionnaire yet, so there's no existing response whose answer keys
@@ -1365,16 +1373,19 @@ def update_questionnaire_in_place(
     has no connection to."""
     with core_connection() as conn:
         old = conn.execute(
-            "SELECT kind FROM questionnaires WHERE id = %s", (questionnaire_id,),
+            "SELECT kind, language FROM questionnaires WHERE id = %s", (questionnaire_id,),
         ).fetchone()
     if old is None:
         raise ValueError(f"unknown questionnaire: {questionnaire_id}")
     effective_kind = kind if kind is not None else old["kind"]
+    effective_language = language if language is not None else (old.get("language") or "en")
+    if effective_language not in QUESTIONNAIRE_LANGUAGES:
+        raise ValueError(f"unknown questionnaire language: {effective_language}")
     _validate_questions(questions, effective_kind)
     with core_connection() as conn:
         conn.execute(
-            "UPDATE questionnaires SET title = %s, kind = %s WHERE id = %s",
-            (title, effective_kind, questionnaire_id),
+            "UPDATE questionnaires SET title = %s, kind = %s, language = %s WHERE id = %s",
+            (title, effective_kind, effective_language, questionnaire_id),
         )
         _replace_questions(conn, questionnaire_id, questions)
     log(created_by, "questionnaire updated in place", questionnaire_id)
@@ -1403,7 +1414,8 @@ def duplicate_questionnaire(questionnaire_id: str, created_by: str, practitioner
     ]
     return create_questionnaire(
         f"{original['title']} (copy)", questions, created_by,
-        practitioner_id=practitioner_id, kind=original["kind"])
+        practitioner_id=practitioner_id, kind=original["kind"],
+        language=original.get("language") or "en")
 
 
 def set_questionnaire_archived(questionnaire_id: str, practitioner_id: str, archived: bool) -> dict:

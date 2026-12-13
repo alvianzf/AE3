@@ -295,13 +295,24 @@ over it.
 
 - **`update_lab_state(practitioner_id, client_id, entry)`** — the
   background entry point, called after any `lab` entry is saved (manual
-  or auto-from-upload). Runs `extract_lab_markers` then
-  `vault.upsert_clinical_state_marker()` per marker (which computes
+  or auto-from-upload). Runs `extract_lab_markers`, then
+  `apply_functional_flags(markers, practitioner_id=practitioner_id)` which
+  looks up functional/optimal ranges in the Knowledge Base (`pgvector_store`)
+  and evaluates `flag` strictly against KB functional ranges (marking
+  markers without a KB functional range as `unknown` with an empty
+  `reference_range` rather than flagging against conventional lab ranges),
+  then `vault.upsert_clinical_state_marker()` per marker (which computes
   `trend` via `_compute_trend()` — rising/falling/stable, tolerance 2%
   of the prior value or 0.01 absolute, whichever is larger, to avoid
   calling noise a trend). **Never raises** — a failed extraction leaves
   `client_clinical_state` exactly as it was (stale but honest), never
   corrupted; the raw entry is unaffected either way.
+  In the client Record UI (`clients/[id]/+page.svelte`) and PDF export
+  (`me_download_document_pdf`), only flagged biomarkers are shown so
+  unflagged/irrelevant rows do not clutter the view.
+  `me_download_document_pdf` also renders a top **Consultation Summary Table**
+  (`Date`, `Client`, `Consultation Topic`, `Practitioner`) and a footer
+  medical disclaimer (*not medical advice*).
 
 - **Reading it**: `vault.get_clinical_state()` (current markers),
   `vault.clinical_state_as_of(cutoff)` (point-in-time, used by

@@ -75,19 +75,19 @@ def extract_lab_markers(content: str) -> tuple[list[dict], dict]:
 
 
 FUNCTIONAL_FLAG_SYSTEM = (
-    "You evaluate extracted lab markers against **functional / optimal reference ranges** "
+    "You evaluate extracted lab markers strictly against **functional / optimal reference ranges** "
     "from the practitioner's Knowledge Base passages provided below.\n\n"
     "For each marker:\n"
     "- If the Knowledge Base passages state a functional or optimal range for that marker "
     "(matching or clearly convertible to the marker's unit), set `flag` to 'high', 'low', "
     "or 'in_range' by comparing the marker's `value` against that functional/optimal range "
-    "— even if the conventional laboratory reference range marked it normal.\n"
+    "— ignoring conventional laboratory reference ranges.\n"
     "- When a functional range from the Knowledge Base is used, set `reference_range` to "
-    "`<functional_range> (functional)` (or `<functional_range> (functional; lab: <orig>)` if "
-    "a lab range was also present).\n"
+    "`<functional_range> (functional)`.\n"
     "- If the Knowledge Base passages do NOT state a functional/optimal range for a marker, "
-    "keep the marker's existing `flag` and `reference_range` unchanged — never invent a "
-    "functional range from outside the provided Knowledge Base passages."
+    "do NOT flag or evaluate it against conventional laboratory ranges: set `flag` to 'unknown' "
+    "and `reference_range` to '' — never invent a functional range from outside the provided "
+    "Knowledge Base passages."
 )
 
 

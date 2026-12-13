@@ -1,5 +1,41 @@
 # Specs changelog
 
+## 2026-12-13 — Multi-Language Default Initial Intake, KB-Only Functional Lab Ranges & PDF Summary/Disclaimer
+
+- **Default Initial Health Questionnaire (EN / NL / FR)**
+  (`app/default_questionnaires.py`, `app/core_store.py`, `app/main.py`,
+  `web/src/routes/(practitioner)/practitioner/questionnaires/+page.svelte`,
+  `web/src/routes/(admin)/admin/questionnaires/+page.svelte`,
+  `web/src/routes/intake/[token]/+page.svelte`):
+  - Added `language` (`en`, `nl`, `fr`, default `en`) to `questionnaires`,
+    `QuestionnaireIn`, and the admin/practitioner questionnaire builders, plus
+    localized UI chrome (`EN` / `NL` / `FR`) on `/intake/[token]`.
+  - Seeded the 11-section *Initial Health Questionnaire (for Women)* in
+    English, Dutch, and French (`ensure_default_initial_questionnaires()`,
+    called idempotently at boot in `app/main.py` `lifespan`) as editable
+    site defaults (`practitioner_id IS NULL`, `kind='initial'`).
+  - Added a **Duplicate & Edit** action in the practitioner questionnaire
+    view-only modal so practitioners can clone and customize any language
+    default in one click.
+- **KB-Only Functional Lab Ranges & Flagged-Only Biomarker View**
+  (`app/reasoning/clinical_state.py`, `app/main.py`,
+  `web/src/routes/(practitioner)/practitioner/clients/[id]/+page.svelte`):
+  - Updated `FUNCTIONAL_FLAG_SYSTEM` in `apply_functional_flags()` so
+    biomarker ranges and flags are evaluated **strictly** against Knowledge
+    Base functional/optimal ranges; markers without a KB functional range
+    are marked `unknown` with an empty `reference_range` instead of falling
+    back to conventional lab ranges.
+  - Removed the `Show N in-range / unflagged markers` toggle from
+    `clients/[id]/+page.svelte` so only flagged biomarkers render in the
+    Record view, and filtered the PDF `Flagged Biomarkers Snapshot` to
+    flagged markers only.
+- **PDF Consultation Summary Table & Medical Disclaimer** (`app/main.py`):
+  - Added a top-of-report **Consultation Summary Table** (`Date`, `Client`,
+    `Consultation Topic`, `Practitioner`) and a footer medical disclaimer
+    (*"Disclaimer: This report is for informational and educational purposes
+    only and does not constitute medical advice, diagnosis, or treatment."*)
+    to `me_download_document_pdf()`.
+
 ## 2026-12-10 — Full Client Data & Lab Report Retrieval in Consult
 
 - **Consult Auto-Routed Document Upload** (`app/main.py`,

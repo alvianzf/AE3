@@ -36,6 +36,8 @@
 	// `kind` field; an admin default can be a new-client intake too, not
 	// just a follow-up.
 	let qKind = $state<'initial' | 'followup'>('followup');
+	let language = $state<'en' | 'nl' | 'fr'>('en');
+	const LANGUAGE_LABELS: Record<string, string> = { en: 'English', nl: 'Dutch', fr: 'French' };
 	// Set when editing an existing questionnaire; null means "New
 	// questionnaire". Editing always creates a new version rather than
 	// mutating in place (core_store.edit_questionnaire); the new version
@@ -77,6 +79,7 @@
 		editingId = null;
 		title = '';
 		qKind = 'followup';
+		language = 'en';
 		questions = [blankQuestion()];
 		open = true;
 	}
@@ -87,6 +90,7 @@
 			editingId = id;
 			title = q.title;
 			qKind = q.kind === 'initial' ? 'initial' : 'followup';
+			language = (q.language === 'nl' || q.language === 'fr') ? q.language : 'en';
 			// Round-trips every field the backend carries — input_type,
 			// options, theme — instead of flattening to prompt-only text,
 			// which used to silently downgrade an already-typed/themed
@@ -145,6 +149,7 @@
 			await post(fetch, editingId ? `/admin/questionnaires/${editingId}` : '/admin/questionnaires', {
 				title,
 				kind: qKind,
+				language,
 				questions: payload
 			});
 			toast(editingId ? 'New version saved.' : 'Intake form created.');
@@ -165,7 +170,7 @@
 		<Button variant="filled" onclick={openCreate}><Icon name="plus" size={15} />New questionnaire</Button>
 	{/snippet}
 	<DataTable
-		columns={[{ key: 'title', label: 'Title', sortable: true }, { key: 'owner', label: 'Owner' }, { key: 'kind', label: 'Kind' }, { key: 'version', label: 'Version' }, { key: 'actions', label: '' }]}
+		columns={[{ key: 'title', label: 'Title', sortable: true }, { key: 'owner', label: 'Owner' }, { key: 'kind', label: 'Kind' }, { key: 'language', label: 'Language' }, { key: 'version', label: 'Version' }, { key: 'actions', label: '' }]}
 		rows={data.questionnaires}
 		empty="No questionnaires yet."
 	>
@@ -173,6 +178,7 @@
 			<td>{q.title}</td>
 			<td>{q.owner_name ? `Practitioner: ${q.owner_name}` : 'Admin default'}</td>
 			<td>{q.kind === 'initial' ? 'New client' : 'Follow-up'}</td>
+			<td>{LANGUAGE_LABELS[q.language ?? 'en'] ?? 'English'}</td>
 			<td>{q.version}</td>
 			<td class="actions">
 				<button class="edit" onclick={() => openEdit(q.id)}><Icon name="edit" size={14} />Edit</button>
@@ -190,6 +196,14 @@
 			<select id="qn-kind" bind:value={qKind} onchange={onKindChange}>
 				<option value="followup">An existing client (follow-up)</option>
 				<option value="initial">Someone with no client record yet (new intake)</option>
+			</select>
+		</div>
+		<div class="field">
+			<label for="qn-lang">Language</label>
+			<select id="qn-lang" bind:value={language}>
+				<option value="en">English</option>
+				<option value="nl">Dutch (Nederlands)</option>
+				<option value="fr">French (Français)</option>
 			</select>
 		</div>
 		{#if qKind === 'initial'}
