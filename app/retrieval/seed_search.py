@@ -188,16 +188,24 @@ def seed(question: str, patient: PatientContext, min_grade: int,
     # rather than raw vector/fulltext merge order.
     if len(chunk_ids) > PREFILTER_KEEP:
         candidate_set = set(chunk_ids)
+        v_ids = [h["id"] for h in vector_hits if h["id"] in candidate_set]
+        rv_ids = [h["id"] for h in raw_vector_hits if h["id"] in candidate_set]
+        ft_ids = [h["id"] for h in fulltext_hits if h["id"] in candidate_set]
+        t_ids = [h["id"] for h in title_hits if h["id"] in candidate_set]
+        # Pre-trim via cheap RRF to at most 40 candidates before running the
+        # CPU cross-encoder so ~65-90 merged chunks don't stall ONNX /rerank.
+        if len(chunk_ids) > 40:
+            pre_fused = rrf_fuse(t_ids, v_ids, rv_ids, ft_ids)
+            chunk_ids = sorted(pre_fused, key=pre_fused.get, reverse=True)[:40]
+            candidate_set = set(chunk_ids)
+            v_ids = [i for i in v_ids if i in candidate_set]
+            rv_ids = [i for i in rv_ids if i in candidate_set]
+            ft_ids = [i for i in ft_ids if i in candidate_set]
         ce_scores = cross_encoder_scores(question, [records[cid]["text"] for cid in chunk_ids])
         ce_ranked_ids = [
             cid for cid, _ in sorted(zip(chunk_ids, ce_scores), key=lambda cs: cs[1], reverse=True)
         ]
-        fused = rrf_fuse(
-            [h["id"] for h in vector_hits if h["id"] in candidate_set],
-            [h["id"] for h in raw_vector_hits if h["id"] in candidate_set],
-            [h["id"] for h in fulltext_hits if h["id"] in candidate_set],
-            ce_ranked_ids,
-        )
+        fused = rrf_fuse(v_ids, rv_ids, ft_ids, ce_ranked_ids)
         chunk_ids = sorted(fused, key=fused.get, reverse=True)[:PREFILTER_KEEP]
     if max_chunks_per_document is not None:
         per_doc_count: dict[str, int] = {}

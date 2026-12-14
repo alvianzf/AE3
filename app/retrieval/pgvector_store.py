@@ -377,7 +377,7 @@ def is_source_listing_query(query: str) -> bool:
     if _SOURCE_LIST_RE is None:
         _SOURCE_LIST_RE = re.compile(
             r"(?:"
-            r"\b(?:find|list|show|give|get|what|which|all|any|have|do)\b.*\b"
+            r"\b(?:find|list|show|give|get|what|which|all|any|have|do)\b[^.?!\n]{0,60}\b"
             r"(?:sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?|works?|authors?)\b"
             r"|^\s*(?:sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?|works?)\b"
             r"|'s\s+(?:sources?|books?|papers?|articles?|documents?|docs?|studies?|guidelines?|references?|works?)\b"

@@ -251,7 +251,7 @@ def answer(question: str, patient: PatientContext, traversal: TraversalResult,
     # emitting answer text. 20,000 is still far above any real answer's
     # length (chat_json's own established ceiling for this reason).
     text, usage = get_client(Role.REASONER).chat_text(
-        REASONER_SYSTEM, prompt, max_tokens=8_192)
+        REASONER_SYSTEM, prompt, max_tokens=16_384)
     return ReasonedAnswer(text=text, usage=usage, citations=traversal.accumulated)
 
 
@@ -333,7 +333,7 @@ def answer_streaming(question: str, patient: PatientContext, traversal: Traversa
     client = get_client(Role.REASONER)
     extra_kwargs = _reasoner_stream_kwargs(client, allow_thinking)
     for kind, payload in client.chat_text_stream(
-        REASONER_SYSTEM, prompt, max_tokens=8_192, **extra_kwargs):
+        REASONER_SYSTEM, prompt, max_tokens=16_384, **extra_kwargs):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload
@@ -444,7 +444,7 @@ def library_answer_streaming(question: str, traversal: TraversalResult,
     client = get_client(Role.REASONER)
     extra_kwargs = _reasoner_stream_kwargs(client, allow_thinking)
     for kind, payload in client.chat_text_stream(
-            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=8_192, **extra_kwargs):
+            LIBRARY_CHAT_SYSTEM, prompt, max_tokens=16_384, **extra_kwargs):
         if kind == "delta":
             parts.append(payload)
             yield "delta", payload

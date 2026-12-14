@@ -81,17 +81,20 @@ def cross_encoder_scores(query: str, passages: list[str]) -> list[float]:
     keeping `torch` out of the Python process's RAM."""
     if not passages:
         return []
+    # MiniLM-L-6-v2 truncates at 512 tokens; trimming long chunks to 1,200 chars
+    # avoids tokenizing/padding thousands of unused tail characters on CPU.
+    trimmed = [p[:1200] for p in passages]
     onnx_url = os.environ.get("ONNX_SERVICE_URL", "").strip()
     if onnx_url:
-        remote = _remote_rerank(query, passages, onnx_url)
+        remote = _remote_rerank(query, trimmed, onnx_url)
         if remote is not None:
             return remote
 
     tokenizer, model, torch = _load()
     _BATCH = 16
     out: list[float] = []
-    for i in range(0, len(passages), _BATCH):
-        batch = passages[i:i + _BATCH]
+    for i in range(0, len(trimmed), _BATCH):
+        batch = trimmed[i:i + _BATCH]
         encoded = tokenizer([query] * len(batch), batch, padding=True, truncation=True,
                             max_length=512, return_tensors="pt")
         with torch.no_grad():

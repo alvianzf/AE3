@@ -450,6 +450,7 @@ class LookupDecompositionTests(unittest.TestCase):
             "What does Sara Gottfried say about progesterone?",
             "How to interpret low free T3?",
             "Should this patient take magnesium glycinate?",
+            "1) How do functional ranges interpret ferritin? 2) Cite the specific knowledge base sources supporting each recommendation.",
         ]
         for q in negative_queries:
             self.assertFalse(is_source_listing_query(q), f"Did not expect source-listing query: {q!r}")

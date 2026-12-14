@@ -199,13 +199,23 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
     # makes the final keep-or-drop call itself, and is skipped outright
     # when there's nothing to trim.
     if len(merged_rows) > PREFILTER_KEEP:
+        if len(merged_rows) > 40:
+            pre_fused = rrf_fuse(
+                [r["id"] for r in rows], [r["id"] for r in raw_rows],
+                [r["id"] for r in fulltext_rows], [r["id"] for r in ppr_rows],
+            )
+            by_id = {r["id"]: r for r in merged_rows}
+            merged_rows = [by_id[i] for i in sorted(pre_fused, key=pre_fused.get, reverse=True)[:40]]
         ce_scores = cross_encoder_scores(sub_question, [r["text"] for r in merged_rows])
         ce_ranked_ids = [
             r["id"] for r, _ in sorted(zip(merged_rows, ce_scores), key=lambda rs: rs[1], reverse=True)
         ]
+        keep_set = {r["id"] for r in merged_rows}
         fused = rrf_fuse(
-            [r["id"] for r in rows], [r["id"] for r in raw_rows],
-            [r["id"] for r in fulltext_rows], [r["id"] for r in ppr_rows],
+            [r["id"] for r in rows if r["id"] in keep_set],
+            [r["id"] for r in raw_rows if r["id"] in keep_set],
+            [r["id"] for r in fulltext_rows if r["id"] in keep_set],
+            [r["id"] for r in ppr_rows if r["id"] in keep_set],
             ce_ranked_ids,
         )
         by_id = {r["id"]: r for r in merged_rows}
@@ -375,13 +385,14 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # a more relevant passage away for an equally-trusted but off-topic one.
     per_doc_count: dict[str, int] = {}
     capped = []
+    max_total = max(k, 30) if listing_query else k
     for c in accumulated:
         doc_id = c["document_id"]
         if per_doc_count.get(doc_id, 0) >= cfg.traversal_max_chunks_per_document_final:
             continue
         per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
         capped.append(c)
-        if not listing_query and len(capped) >= k:
+        if len(capped) >= max_total:
             break
     # Grade no longer filters these results (pgvector_store.search()) —
     # it orders them instead, so a higher-trust source lists (and gets
