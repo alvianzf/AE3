@@ -1700,8 +1700,10 @@ def link_entity_synonyms(
         return 0
 
     all_texts = list(dict.fromkeys(target_names + pool_names))
+    vecs: list[list[float]] = []
     try:
-        vecs = embed_fn(all_texts)
+        for i in range(0, len(all_texts), 64):
+            vecs.extend(embed_fn(all_texts[i:i + 64]))
     except Exception:
         return 0
     vec_by_name = {t: v for t, v in zip(all_texts, vecs)}

@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import urllib.request
 
 _MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 DIMENSIONS = 384
 
 _log = logging.getLogger(__name__)
+_load_lock = threading.Lock()
 _tokenizer = None
 _model = None
 _torch = None
@@ -31,13 +33,15 @@ _torch = None
 def _load():
     global _tokenizer, _model, _torch
     if _model is None:
-        import torch
-        from transformers import AutoModel, AutoTokenizer
+        with _load_lock:
+            if _model is None:
+                import torch
+                from transformers import AutoModel, AutoTokenizer
 
-        _torch = torch
-        _tokenizer = AutoTokenizer.from_pretrained(_MODEL_NAME)
-        _model = AutoModel.from_pretrained(_MODEL_NAME)
-        _model.eval()
+                _torch = torch
+                _tokenizer = AutoTokenizer.from_pretrained(_MODEL_NAME)
+                _model = AutoModel.from_pretrained(_MODEL_NAME)
+                _model.eval()
     return _tokenizer, _model, _torch
 
 
