@@ -19,7 +19,12 @@ from ..config import get_config
 from ..graph import store
 from ..patient.context import PatientContext
 from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
-from .pgvector_store import is_source_listing_query, search_titles
+from .pgvector_store import (
+    is_source_listing_query,
+    search as pg_search,
+    search_fulltext as pg_search_fulltext,
+    search_titles,
+)
 
 cfg = get_config()
 
@@ -124,10 +129,34 @@ def seed(question: str, patient: PatientContext, min_grade: int,
     else:
         query_embedding, raw_embedding = get_client(Role.EMBEDDER).embed([search_query, question])
     listing_query = is_source_listing_query(question)
+    def _pg_vec(emb):
+        try:
+            hits = pg_search(
+                emb, top_k=top_k, min_grade=min_grade,
+                accessible_private_ids=accessible_private_ids, folder=folder, topic=topic,
+            )
+            if hits:
+                return hits
+        except Exception:
+            pass
+        return store.seed_chunks_by_vector(emb, top_k)
+
+    def _pg_ft(q):
+        try:
+            hits = pg_search_fulltext(
+                q, top_k=top_k, min_grade=min_grade,
+                accessible_private_ids=accessible_private_ids, folder=folder, topic=topic,
+            )
+            if hits:
+                return hits
+        except Exception:
+            pass
+        return store.seed_chunks_by_fulltext(q, top_k)
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        vf = pool.submit(store.seed_chunks_by_vector, query_embedding, top_k)
-        rvf = pool.submit(store.seed_chunks_by_vector, raw_embedding, top_k)
-        ftf = pool.submit(store.seed_chunks_by_fulltext, search_query, top_k)
+        vf = pool.submit(_pg_vec, query_embedding)
+        rvf = pool.submit(_pg_vec, raw_embedding)
+        ftf = pool.submit(_pg_ft, search_query)
         tf = pool.submit(
             search_titles, question,
             max_docs=25 if listing_query else 8,

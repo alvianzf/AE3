@@ -1,5 +1,13 @@
 # Specs changelog
 
+## 2026-12-14 — Unified Hybrid Retrieval (`pgvector` + 1-Shot Neo4j PPR) & `SAME_AS` Synonym Linking
+
+- **Unified Hybrid General Lookup (`app/retrieval/general_lookup.py`, `app/retrieval/seed_search.py`)**:
+  - `general_lookup._search_one()` now runs a best-effort 1-shot Neo4j PPR expansion (`ppr.rank_ppr_candidates`) over the top `pgvector`/FTS seed chunks before `clinic-onnx` cross-encoder reranking and RRF fusion, bringing `Entity->Entity` bridges, `SAME_AS` synonyms, and `CITES` provenance into fast General Lookup.
+  - `seed_search.seed()` now uses `pgvector_store.search()` and `pgvector_store.search_fulltext()` as primary chunk seeders (falling back to Neo4j only if empty/unavailable).
+- **ONNX Entity Synonym Linking (`app/graph/store.py`, `app/main.py`)**:
+  - Added `store.link_entity_synonyms()` using `clinic-onnx` `/embed` to create `(:Entity)-[:SAME_AS {score}]->(:Entity)` edges when cosine similarity `>= 0.92`.
+
 ## 2026-12-14 — Graph PPR Upgrade (`Entity->Entity` Bridges, Cypher Scoping & Trust Weighting)
 
 - **PPR Subgraph & Calculation Upgrade (`app/graph/store.py`, `app/retrieval/ppr.py`, `app/retrieval/traversal.py`)**:

@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..clients.llm_client import NO_THINKING, Role, get_client
 from ..config import get_config
 from ..patient.context import PatientContext
+from . import ppr
 from .fusion import PREFILTER_KEEP, cross_encoder_scores, rrf_fuse
 from .pgvector_store import is_source_listing_query, search, search_fulltext, search_titles
 from .seed_search import form_search_query
@@ -171,6 +172,27 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
             continue
         seen_ids.add(r["id"])
         merged_rows.append(r)
+    # 1-shot Neo4j PPR expansion (Entity->Entity, SAME_AS synonyms, NEXT_CHUNK,
+    # CITES weights) — best-effort so unit tests or Neo4j blips never block
+    # fast pgvector lookup.
+    ppr_rows: list[dict] = []
+    if merged_rows:
+        try:
+            ppr_rows = ppr.rank_ppr_candidates(
+                [r["id"] for r in merged_rows[:10]],
+                visited_ids=seen_ids,
+                accessible_private_ids=accessible_private_ids,
+                folder=folder,
+                topic=topic,
+                top_k=10,
+            )
+            for r in ppr_rows:
+                if r["id"] in seen_ids:
+                    continue
+                seen_ids.add(r["id"])
+                merged_rows.append({**r, "score": r.get("ppr_score", 0.0)})
+        except Exception:
+            ppr_rows = []
     # Cross-encoder + RRF pre-filter (fusion.py) — trims the merged pool
     # before the LLM judge (rerank(), in lookup() below) ever sees it, so
     # that call's prompt stays small and fast. A pre-filter only: it never
@@ -183,7 +205,8 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
         ]
         fused = rrf_fuse(
             [r["id"] for r in rows], [r["id"] for r in raw_rows],
-            [r["id"] for r in fulltext_rows], ce_ranked_ids,
+            [r["id"] for r in fulltext_rows], [r["id"] for r in ppr_rows],
+            ce_ranked_ids,
         )
         by_id = {r["id"]: r for r in merged_rows}
         merged_rows = [by_id[i] for i in sorted(fused, key=fused.get, reverse=True)[:PREFILTER_KEEP]]
