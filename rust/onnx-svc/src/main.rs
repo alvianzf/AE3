@@ -26,8 +26,9 @@ struct ModelBundle {
     has_token_type_ids: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct AppState {
+    ort_env: Arc<ort::environment::Environment>,
     reranker: Arc<OnceLock<Result<Arc<ModelBundle>, String>>>,
     embedder: Arc<OnceLock<Result<Arc<ModelBundle>, String>>>,
 }
@@ -58,7 +59,7 @@ struct HealthResp {
     status: &'static str,
 }
 
-fn load_bundle(repo_id: &str) -> Result<Arc<ModelBundle>, String> {
+fn load_bundle(repo_id: &str, ort_env: &ort::environment::Environment) -> Result<Arc<ModelBundle>, String> {
     let api = Api::new().map_err(|e| format!("hf-hub init failed: {e}"))?;
     let repo = api.model(repo_id.to_string());
     let model_path: PathBuf = repo
@@ -81,12 +82,7 @@ fn load_bundle(repo_id: &str) -> Result<Arc<ModelBundle>, String> {
         ..Default::default()
     }));
 
-    let ort_env = ort::init()
-        .with_name("clinic-onnx")
-        .build()
-        .map_err(|e| format!("ort environment init failed: {e}"))?;
-
-    let session = Session::builder(&ort_env)
+    let session = Session::builder(ort_env)
         .map_err(|e| format!("ort session builder failed: {e}"))?
         .with_intra_threads(2)
         .map_err(|e| format!("ort threads failed: {e}"))?
@@ -108,7 +104,7 @@ fn load_bundle(repo_id: &str) -> Result<Arc<ModelBundle>, String> {
 fn get_reranker(state: &AppState) -> Result<Arc<ModelBundle>, (StatusCode, String)> {
     state
         .reranker
-        .get_or_init(|| load_bundle(RERANK_MODEL_REPO))
+        .get_or_init(|| load_bundle(RERANK_MODEL_REPO, &state.ort_env))
         .as_ref()
         .map(Arc::clone)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.clone()))
@@ -117,7 +113,7 @@ fn get_reranker(state: &AppState) -> Result<Arc<ModelBundle>, (StatusCode, Strin
 fn get_embedder(state: &AppState) -> Result<Arc<ModelBundle>, (StatusCode, String)> {
     state
         .embedder
-        .get_or_init(|| load_bundle(EMBED_MODEL_REPO))
+        .get_or_init(|| load_bundle(EMBED_MODEL_REPO, &state.ort_env))
         .as_ref()
         .map(Arc::clone)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.clone()))
@@ -292,7 +288,17 @@ async fn embed(
 async fn main() {
     let addr_str = env::var("ONNX_BIND").unwrap_or_else(|_| "127.0.0.1:8003".to_string());
     let addr: SocketAddr = addr_str.parse().expect("invalid ONNX_BIND");
-    let state = AppState::default();
+    let ort_env = Arc::new(
+        ort::init()
+            .with_name("clinic-onnx")
+            .build()
+            .expect("ort environment init failed"),
+    );
+    let state = AppState {
+        ort_env,
+        reranker: Arc::new(OnceLock::new()),
+        embedder: Arc::new(OnceLock::new()),
+    };
     let app = Router::new()
         .route("/health", get(health))
         .route("/rerank", post(rerank))
