@@ -275,10 +275,12 @@ def register_processor(fn: Callable) -> None:
 async def _worker() -> None:
     queue = _get_queue()
     while True:
-        url, owner, personal, uploaded_by, doc_kind = await queue.get()
+        url, owner, personal, uploaded_by, doc_kind, parent_document_id = await queue.get()
         try:
             if _process_fn is not None:
-                await asyncio.to_thread(_process_fn, url, owner, personal, uploaded_by, doc_kind)
+                await asyncio.to_thread(
+                    _process_fn, url, owner, personal, uploaded_by, doc_kind, parent_document_id
+                )
         except Exception:
             _log.warning("link crawler failed for %s", url, exc_info=True)
         finally:
@@ -309,6 +311,7 @@ def enqueue_links(
     personal: bool = False,
     uploaded_by: str = "",
     doc_kind: str = "article",
+    parent_document_id: str | None = None,
 ) -> int:
     """Thread-safe non-blocking enqueue of extracted URLs."""
     if not urls:
@@ -319,7 +322,7 @@ def enqueue_links(
         norm = url.rstrip("/")
         if not _remember_url(norm):
             continue
-        item = (url, owner, personal, uploaded_by, doc_kind)
+        item = (url, owner, personal, uploaded_by, doc_kind, parent_document_id)
         if _loop is not None and _loop.is_running():
             _loop.call_soon_threadsafe(_put_nowait_safe, q, item)
             queued += 1

@@ -49,6 +49,7 @@ class EnqueueIngestIn(BaseModel):
     personal: bool = False
     uploaded_by: str = ""
     crawl_refs: bool = True
+    parent_document_id: str | None = None
 
 
 class CancelIngestIn(BaseModel):
@@ -71,6 +72,7 @@ def internal_enqueue_ingest(body: EnqueueIngestIn) -> dict:
         personal=body.personal,
         uploaded_by=body.uploaded_by,
         crawl_refs=body.crawl_refs,
+        parent_document_id=body.parent_document_id,
     )
 
 

@@ -554,6 +554,7 @@ def _run_ingest(
     owner_practitioner_id: str | None = None,
     uploaded_by: str = "",
     crawl_refs: bool = True,
+    parent_document_id: str | None = None,
 ) -> dict:
     """Read → tag → grade → split into passages → write — the slow half of
     ingestion, run synchronously by the direct-upload routes below but
@@ -738,6 +739,12 @@ def _run_ingest(
         logging.exception("pgvector mirror failed for %s (Neo4j write already succeeded)",
                           result["id"])
 
+    if parent_document_id:
+        try:
+            store.link_citation(parent_document_id, result["id"], url=origin)
+        except Exception:
+            logging.warning("link_citation failed (%s -> %s)", parent_document_id, result["id"], exc_info=True)
+
     if crawl_refs:
         ref_urls = link_crawler.extract_reference_urls(body, exclude_url=origin or None)
         if ref_urls:
@@ -747,6 +754,7 @@ def _run_ingest(
                 personal=owner_practitioner_id is not None,
                 uploaded_by=uploaded_by,
                 doc_kind="article",
+                parent_document_id=result["id"],
             )
 
     return result
@@ -928,6 +936,7 @@ def _run_staged_ingest_job(
     personal: bool = False,
     uploaded_by: str = "",
     crawl_refs: bool = True,
+    parent_document_id: str | None = None,
 ) -> None:
     """Runs in Starlette's threadpool after the response for
     POST /api/staged/{id}/ingest (or the batch route) has already been sent
@@ -962,6 +971,7 @@ def _run_staged_ingest_job(
             owner_practitioner_id=owner if personal else None,
             uploaded_by=uploaded_by,
             crawl_refs=crawl_refs,
+            parent_document_id=parent_document_id,
         )
         # _run_ingest() archives its own copy of the file under the *new*
         # source's id (originals.save_from_path) — the staged copy under the
@@ -982,7 +992,7 @@ def _run_staged_ingest_job(
 def _promote_staged_async(
     staged_id: str, kind: str, origin: str, owner: str | None,
     replaces: str, personal: bool = False, uploaded_by: str = "",
-    crawl_refs: bool = True,
+    crawl_refs: bool = True, parent_document_id: str | None = None,
 ) -> dict:
     """Looks up the staged item and runs the same synchronous duplicate
     check _ingest_pages() always has, then hands the slow remainder to
@@ -1037,6 +1047,7 @@ def _promote_staged_async(
                     "staged_id": staged_id, "kind": kind, "origin": origin,
                     "owner": owner, "replaces": replaces, "personal": personal,
                     "uploaded_by": uploaded_by, "crawl_refs": crawl_refs,
+                    "parent_document_id": parent_document_id,
                 }).encode("utf-8"),
                 method="POST",
                 headers={"Content-Type": "application/json"},
@@ -1051,17 +1062,20 @@ def _promote_staged_async(
         job["id"], _run_staged_ingest_job, job["id"], staged_id, owner, staged["kind"],
         pages, body, digest, page_count, filename, kind, origin, replaces, original,
         personal=personal, uploaded_by=uploaded_by, crawl_refs=crawl_refs,
+        parent_document_id=parent_document_id,
     )
     return {"job_id": job["id"]}
 
 
 def _process_crawled_reference(
     url: str, owner: str | None, personal: bool, uploaded_by: str, doc_kind: str,
+    parent_document_id: str | None = None,
 ) -> None:
     """Background worker callback for link_crawler: fetches a referenced URL
     to a temp `.pdf` or `.txt` file on disk, checks for duplicates, archives
     the original file under a staged source, and promotes it through the
-    concurrency-bounded `ingestion_queue` (with `crawl_refs=False`)."""
+    concurrency-bounded `ingestion_queue` (with `crawl_refs=False`, linking
+    `(parent_document_id)-[:CITES]->(child_doc)` in Neo4j)."""
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="refcrawl_") as tmp_dir:
@@ -1072,6 +1086,12 @@ def _process_crawled_reference(
             _prep_and_check_duplicate(pages, filename, replaces="")
         except HTTPException as exc:
             if exc.status_code == 409:
+                dup_id = exc.detail.get("duplicate_of") if isinstance(exc.detail, dict) else None
+                if parent_document_id and dup_id:
+                    try:
+                        store.link_citation(parent_document_id, dup_id, url=url)
+                    except Exception:
+                        pass
                 logging.info("link crawler: skipping duplicate content from %s", url)
                 return
             raise
@@ -1084,7 +1104,7 @@ def _process_crawled_reference(
         _promote_staged_async(
             staged["id"], kind=doc_kind, origin=url, owner=owner,
             replaces="", personal=personal, uploaded_by=uploaded_by,
-            crawl_refs=False,
+            crawl_refs=False, parent_document_id=parent_document_id,
         )
 
 
@@ -3644,7 +3664,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     history = vault.session_history(practitioner_id, session_id)[-6:]
     session_rec = vault.get_session(practitioner_id, session_id)
     initial_summary = session_rec.get("initial_summary") if session_rec else None
-    weights = vault.get_source_weights(practitioner_id)
+    weights = store.expand_citation_weights(vault.get_source_weights(practitioner_id))
     accessible_private = core_store.get_accessible_document_ids(practitioner_id)
 
     # Full prose continuity for the Reasoner: keep the last 2 turns verbatim
@@ -4080,7 +4100,7 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
         raise HTTPException(400, "Question cannot be empty.")
     practitioner_id = session["id"]
     patient = _neutral_patient_context()
-    weights = vault.get_source_weights(practitioner_id)
+    weights = store.expand_citation_weights(vault.get_source_weights(practitioner_id))
     accessible_private = core_store.get_accessible_document_ids(practitioner_id)
 
     # Same multi-turn-continuity trick me_consult uses (history folded into

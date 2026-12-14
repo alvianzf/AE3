@@ -86,11 +86,29 @@ class LinkCrawlerTests(unittest.TestCase):
         link_crawler._seen_set.clear()
         link_crawler._queue = None
         first = link_crawler.enqueue_links(
-            ["https://example.org/a", "https://example.org/a/", "https://example.org/b"]
+            ["https://example.org/a", "https://example.org/a/", "https://example.org/b"],
+            parent_document_id="parent-123",
         )
         second = link_crawler.enqueue_links(["https://example.org/a"])
         self.assertEqual(first, 2)
         self.assertEqual(second, 0)
+
+    def test_expand_citation_weights_inherits_parent_weight(self):
+        from unittest.mock import MagicMock
+        from app.graph import store
+
+        mock_sess = MagicMock()
+        mock_sess.run.return_value.data.return_value = [
+            {"parent_id": "doc-expert-1", "child_id": "doc-ref-a"},
+            {"parent_id": "doc-expert-1", "child_id": "doc-ref-override"},
+        ]
+        ctx = MagicMock()
+        ctx.__enter__.return_value = mock_sess
+        ctx.__exit__.return_value = False
+        with patch("app.graph.store.session", return_value=ctx):
+            expanded = store.expand_citation_weights({"doc-expert-1": 9, "doc-ref-override": 3})
+        self.assertEqual(expanded["doc-ref-a"], 9)
+        self.assertEqual(expanded["doc-ref-override"], 3)
 
 
 if __name__ == "__main__":

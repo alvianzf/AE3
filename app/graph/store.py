@@ -1549,3 +1549,72 @@ def fetch_ppr_subgraph(
             chunks.setdefault(d["id"], d)
 
     return {"edges": edges, "chunks": chunks}
+
+
+def link_citation(parent_document_id: str, child_document_id: str, url: str = "") -> bool:
+    """Create a `(parent:Document)-[:CITES {url}]->(child:Document)` provenance
+    edge so crawled reference documents (and their extracted concepts) trace
+    back to the citing document and expert (`parent.title`, `parent.author`)."""
+    if not parent_document_id or not child_document_id or parent_document_id == child_document_id:
+        return False
+    with session() as s:
+        rec = s.run(
+            """
+            MATCH (p:Document {id: $parent_id}), (c:Document {id: $child_id})
+            MERGE (p)-[r:CITES]->(c)
+            SET r.url = CASE WHEN $url <> '' THEN $url ELSE coalesce(r.url, '') END
+            RETURN p.title AS parent_title, coalesce(p.author, '') AS parent_author
+            """,
+            parent_id=parent_document_id,
+            child_id=child_document_id,
+            url=url,
+        ).single()
+        if rec is None:
+            return False
+        parent_title = (rec["parent_title"] or "").strip()
+        parent_author = (rec["parent_author"] or "").strip()
+        if parent_title:
+            label = f"{parent_title} ({parent_author})" if parent_author else parent_title
+            s.run(
+                """
+                MATCH (c:Document {id: $child_id})
+                SET c.cited_by = CASE
+                    WHEN c.cited_by IS NULL THEN [$label]
+                    WHEN NOT $label IN c.cited_by THEN c.cited_by + $label
+                    ELSE c.cited_by
+                END
+                """,
+                child_id=child_document_id,
+                label=label,
+            )
+    return True
+
+
+def expand_citation_weights(weights: dict[str, int]) -> dict[str, int]:
+    """Propagate practitioner per-source weights along `(:Document)-[:CITES]->(:Document)`
+    so crawled reference documents inherit the practitioner's weight for the
+    citing source/expert unless the practitioner explicitly overrode the child."""
+    if not weights:
+        return weights
+    parent_ids = list(weights.keys())
+    out = dict(weights)
+    try:
+        with session() as s:
+            rows = s.run(
+                """
+                UNWIND $parent_ids AS pid
+                MATCH (p:Document {id: pid})-[:CITES]->(c:Document)
+                RETURN p.id AS parent_id, c.id AS child_id
+                """,
+                parent_ids=parent_ids,
+            ).data()
+        for r in rows:
+            pid = r["parent_id"]
+            cid = r["child_id"]
+            if cid not in weights:
+                pw = weights.get(pid)
+                if pw is not None:
+                    out[cid] = max(out.get(cid, pw), pw)
+    except Exception:
+        return weights
+    return out
