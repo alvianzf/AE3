@@ -174,7 +174,10 @@ and frontend (`ConsultRequest.retrieval_mode = "general_lookup"`);
    take.
 
    Grade and a practitioner's own per-document weight
-   (`vault.get_source_weights`) never *exclude* a candidate from seeding
+   (`vault.get_source_weights`, expanded along `(:Document)-[:CITES]->(:Document)`
+   via `store.expand_citation_weights()` so crawled references inherit
+   their citing document/expert's weight unless overridden) never *exclude*
+   a candidate from seeding
    or traversal — they're a trust signal the Reasoner weighs when sources
    conflict, applied only as a final sort order on the accumulated
    context (`GraphTraversalRetriever.retrieve_streaming`'s `_trust()`).

@@ -342,8 +342,9 @@ current code matches it.
   `app/ingestion/link_crawler.py` (+ `cmd/crawler/main.go` via
   `LINK_CRAWLER_URL`) — non-blocking depth-1 background crawler that
   extracts reference URLs from ingested KB documents, streams `.pdf` (≤25 MB)
-  or stripped HTML→`.txt` (≤5 MB) to disk, and promotes them into the KB
-  with `crawl_refs=False`. `app/originals.py` —
+  or stripped HTML→`.txt` (≤5 MB) to disk, promotes them into the KB
+  with `crawl_refs=False`, and links `(parent)-[:CITES {url}]->(child)`
+  plus `child.cited_by` in Neo4j (`store.link_citation()`). `app/originals.py` —
   archived original files, read back by `scripts/reingest_library.py`.
   `app/retrieval/pgvector_store.py` — `save_chunk_embeddings()`, the mirror
   write.
