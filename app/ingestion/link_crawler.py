@@ -80,7 +80,7 @@ def _is_safe_public_url(url: str) -> bool:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
     host = (parsed.hostname or "").lower()
-    if not host or host in ("localhost", "localhost.localdomain"):
+    if not host or "." not in host or host in ("localhost", "localhost.localdomain"):
         return False
     if host in _SKIP_DOMAINS:
         return False

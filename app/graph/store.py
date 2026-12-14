@@ -1560,7 +1560,9 @@ def link_citation(parent_document_id: str, child_document_id: str, url: str = ""
     with session() as s:
         rec = s.run(
             """
-            MATCH (p:Document {id: $parent_id}), (c:Document {id: $child_id})
+            MATCH (p:Document {id: $parent_id})
+            WITH p
+            MATCH (c:Document {id: $child_id})
             MERGE (p)-[r:CITES]->(c)
             SET r.url = CASE WHEN $url <> '' THEN $url ELSE coalesce(r.url, '') END
             RETURN p.title AS parent_title, coalesce(p.author, '') AS parent_author

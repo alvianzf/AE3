@@ -88,6 +88,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.22'
+          cache: false
 
       - name: Build Go link crawler
         working-directory: cmd/crawler
@@ -97,6 +98,11 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/onnx-svc
 
       - name: Build Rust ONNX sidecar
         working-directory: rust/onnx-svc

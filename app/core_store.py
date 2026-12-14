@@ -448,9 +448,8 @@ def save_retrieval_trajectory(*, question: str, tool_calls: list[dict],
                               grounding_verdict: str, total_latency_s: float,
                               pipeline: str) -> None:
     """One row per agentic-retrieval run (app/retrieval/agentic.py), from
-    day one of shadow-mode traffic — the raw material any future
-    continual-learning ranking boost gets built from, not the boost
-    itself (none exists yet; see _trajectory_schema_ddl's docstring)."""
+    day one of shadow-mode traffic — the raw material continual-learning
+    ranking adjustments use."""
     with core_connection() as conn:
         conn.execute(
             "INSERT INTO retrieval_trajectories "
@@ -461,6 +460,50 @@ def save_retrieval_trajectory(*, question: str, tool_calls: list[dict],
              json.dumps(cited_document_ids), turns_used, grounding_verdict,
              total_latency_s, pipeline),
         )
+
+
+def get_trajectory_source_boosts(min_runs: int = 3, limit: int = 500) -> dict[str, int]:
+    """Compute a bounded `[-1, +1]` trust-weight adjustment per cited document
+    from recent `retrieval_trajectories` grounding verdicts, closing the
+    continual-learning feedback loop without ever overriding explicit grades."""
+    try:
+        with core_connection() as conn:
+            rows = conn.execute(
+                "SELECT cited_document_ids_json, grounding_verdict "
+                "FROM retrieval_trajectories ORDER BY created_at DESC LIMIT %s",
+                (limit,),
+            ).fetchall()
+    except Exception:
+        return {}
+    counts: dict[str, list[int]] = {}  # doc_id -> [positive, negative]
+    for r in rows:
+        verdict = (r["grounding_verdict"] or "").lower()
+        is_pos = "ground" in verdict or "support" in verdict or verdict in ("ok", "pass", "verified")
+        is_neg = "unground" in verdict or "unsupport" in verdict or "fail" in verdict
+        if not is_pos and not is_neg:
+            continue
+        try:
+            doc_ids = json.loads(r["cited_document_ids_json"] or "[]")
+        except Exception:
+            continue
+        for did in set(doc_ids):
+            if not isinstance(did, str) or not did:
+                continue
+            pair = counts.setdefault(did, [0, 0])
+            if is_neg:
+                pair[1] += 1
+            elif is_pos:
+                pair[0] += 1
+    boosts: dict[str, int] = {}
+    for did, (pos, neg) in counts.items():
+        total = pos + neg
+        if total < min_runs:
+            continue
+        if pos / total >= 0.8:
+            boosts[did] = 1
+        elif neg / total >= 0.5:
+            boosts[did] = -1
+    return boosts
 
 
 def add_library_chat_turn(

@@ -268,15 +268,34 @@ def health() -> dict:
     # chat-model round-trips one at a time. Same ThreadPoolExecutor
     # convention app/ingestion/pipeline.py's extract_graph() fan-out
     # already uses for the same reason.
+    def _probe_sidecar(base_url: str) -> dict:
+        import urllib.request as _urlreq
+        with _urlreq.urlopen(f"{base_url.rstrip('/')}/health", timeout=3) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status}")
+        return {}
+
+    sidecar_urls = {
+        name: os.environ.get(env_key, "").strip()
+        for name, env_key in (
+            ("worker", "CLINIC_WORKER_URL"),
+            ("crawler", "LINK_CRAWLER_URL"),
+            ("onnx", "ONNX_SERVICE_URL"),
+        )
+        if os.environ.get(env_key, "").strip()
+    }
+
     jobs: dict[str, tuple] = {role.value: (lambda role=role: ping_role(role), role, job)
                                for role, job in _AI_TEAM_ROLES}
-    with ThreadPoolExecutor(max_workers=len(jobs) + 2) as pool:
+    with ThreadPoolExecutor(max_workers=len(jobs) + 2 + len(sidecar_urls)) as pool:
         futures = {
             pool.submit(probe, fn): name
             for name, (fn, _role, _job) in jobs.items()
         }
         futures[pool.submit(probe, graph_schema.ping)] = "neo4j"
         futures[pool.submit(probe, core_store.ping)] = "postgres"
+        for s_name, s_url in sidecar_urls.items():
+            futures[pool.submit(probe, lambda u=s_url: _probe_sidecar(u))] = f"sidecar:{s_name}"
 
         results = {futures[f]: f.result() for f in as_completed(futures)}
 
@@ -293,6 +312,11 @@ def health() -> dict:
             "roles": ai_team,
         },
     }
+    if sidecar_urls:
+        checks["sidecars"] = {
+            s_name: results[f"sidecar:{s_name}"]
+            for s_name in sidecar_urls
+        }
 
     # ru_maxrss is KB on Linux (where this actually runs, per DEPLOY.md)
     # but bytes on macOS/BSD — this project's dev machines are Mac, so
@@ -3583,6 +3607,18 @@ def _dedupe_searched_documents(accumulated: list[dict], cited_k: set[int]) -> di
     return by_doc
 
 
+def _effective_source_weights(practitioner_id: str) -> dict[str, int]:
+    """Combine practitioner per-source weights, CITES-inherited parent weights,
+    and bounded continual-learning adjustments from retrieval_trajectories."""
+    weights = _effective_source_weights(practitioner_id)
+    boosts = core_store.get_trajectory_source_boosts()
+    if boosts:
+        for did, delta in boosts.items():
+            if did in weights:
+                weights[did] = max(1, min(10, weights[did] + delta))
+    return weights
+
+
 @app.post("/api/me/consult")
 def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
               session: dict = Depends(auth.require_pro_practitioner)):
@@ -3664,7 +3700,7 @@ def me_consult(body: MeConsult, background_tasks: BackgroundTasks,
     history = vault.session_history(practitioner_id, session_id)[-6:]
     session_rec = vault.get_session(practitioner_id, session_id)
     initial_summary = session_rec.get("initial_summary") if session_rec else None
-    weights = store.expand_citation_weights(vault.get_source_weights(practitioner_id))
+    weights = _effective_source_weights(practitioner_id)
     accessible_private = core_store.get_accessible_document_ids(practitioner_id)
 
     # Full prose continuity for the Reasoner: keep the last 2 turns verbatim
@@ -4100,7 +4136,7 @@ def me_library_chat(body: LibraryChatIn, session: dict = Depends(auth.require_pr
         raise HTTPException(400, "Question cannot be empty.")
     practitioner_id = session["id"]
     patient = _neutral_patient_context()
-    weights = store.expand_citation_weights(vault.get_source_weights(practitioner_id))
+    weights = _effective_source_weights(practitioner_id)
     accessible_private = core_store.get_accessible_document_ids(practitioner_id)
 
     # Same multi-turn-continuity trick me_consult uses (history folded into

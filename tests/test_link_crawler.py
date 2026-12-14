@@ -27,7 +27,7 @@ class LinkCrawlerTests(unittest.TestCase):
         text = (
             "See https://pubmed.ncbi.nlm.nih.gov/12345678/, and also "
             "https://example.org/paper.pdf). Ignore https://localhost:8000/test, "
-            "http://192.168.1.5/admin, https://facebook.com/page, "
+            "http://thehormone, http://192.168.1.5/admin, https://facebook.com/page, "
             "https://example.org/chart.png, and duplicate "
             "https://pubmed.ncbi.nlm.nih.gov/12345678/."
         )
