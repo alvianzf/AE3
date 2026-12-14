@@ -193,30 +193,15 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
                 merged_rows.append({**r, "score": r.get("ppr_score", 0.0)})
         except Exception:
             ppr_rows = []
-    # Cross-encoder + RRF pre-filter (fusion.py) — trims the merged pool
-    # before the LLM judge (rerank(), in lookup() below) ever sees it, so
-    # that call's prompt stays small and fast. A pre-filter only: it never
-    # makes the final keep-or-drop call itself, and is skipped outright
-    # when there's nothing to trim.
+    # Pure RRF pre-filter inside each sub-query keeps _search_one() free of
+    # contended CPU cross-encoder calls when 2-3 sub-queries run in parallel;
+    # cross_encoder_scores() runs once in lookup() on the merged pool.
     if len(merged_rows) > PREFILTER_KEEP:
-        if len(merged_rows) > 40:
-            pre_fused = rrf_fuse(
-                [r["id"] for r in rows], [r["id"] for r in raw_rows],
-                [r["id"] for r in fulltext_rows], [r["id"] for r in ppr_rows],
-            )
-            by_id = {r["id"]: r for r in merged_rows}
-            merged_rows = [by_id[i] for i in sorted(pre_fused, key=pre_fused.get, reverse=True)[:40]]
-        ce_scores = cross_encoder_scores(sub_question, [r["text"] for r in merged_rows])
-        ce_ranked_ids = [
-            r["id"] for r, _ in sorted(zip(merged_rows, ce_scores), key=lambda rs: rs[1], reverse=True)
-        ]
-        keep_set = {r["id"] for r in merged_rows}
         fused = rrf_fuse(
-            [r["id"] for r in rows if r["id"] in keep_set],
-            [r["id"] for r in raw_rows if r["id"] in keep_set],
-            [r["id"] for r in fulltext_rows if r["id"] in keep_set],
-            [r["id"] for r in ppr_rows if r["id"] in keep_set],
-            ce_ranked_ids,
+            [r["id"] for r in rows],
+            [r["id"] for r in raw_rows],
+            [r["id"] for r in fulltext_rows],
+            [r["id"] for r in ppr_rows],
         )
         by_id = {r["id"]: r for r in merged_rows}
         merged_rows = [by_id[i] for i in sorted(fused, key=fused.get, reverse=True)[:PREFILTER_KEEP]]
@@ -293,38 +278,40 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
         )
     else:
         sub_queries, decompose_usage = [question], dict(_ZERO_USAGE)
-    with ThreadPoolExecutor(max_workers=max(1, len(sub_queries))) as pool:
-        futures = [
-            pool.submit(_search_one, sq, patient, min_grade, k,
-                       accessible_private_ids, folder, topic)
-            for sq in sub_queries
-        ]
-        results = [f.result() for f in futures]
     listing_query = is_source_listing_query(question)
-    seen_ids: set[str] = set()
-    accumulated = []
-    title_candidates = []
-    try:
-        title_rows = search_titles(
+    with ThreadPoolExecutor(max_workers=max(2, len(sub_queries) + 1)) as pool:
+        title_future = pool.submit(
+            search_titles,
             question,
             max_docs=25 if listing_query else 8,
             chunks_per_doc=1 if listing_query else 2,
             accessible_private_ids=accessible_private_ids,
             folder=folder, topic=topic,
         )
-        for r in title_rows:
-            if r["id"] in seen_ids:
-                continue
-            seen_ids.add(r["id"])
-            item = {
-                "id": r["id"], "text": r["text"], "document_title": r["document_title"],
-                "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
-                "page_start": r["page_start"], "page_end": r["page_end"],
-            }
-            title_candidates.append(item)
-            accumulated.append(item)
-    except Exception:
-        pass
+        futures = [
+            pool.submit(_search_one, sq, patient, min_grade, k,
+                       accessible_private_ids, folder, topic)
+            for sq in sub_queries
+        ]
+        results = [f.result() for f in futures]
+        try:
+            title_rows = title_future.result()
+        except Exception:
+            title_rows = []
+    seen_ids: set[str] = set()
+    accumulated = []
+    title_candidates = []
+    for r in title_rows:
+        if r["id"] in seen_ids:
+            continue
+        seen_ids.add(r["id"])
+        item = {
+            "id": r["id"], "text": r["text"], "document_title": r["document_title"],
+            "document_id": r["document_id"], "grade": r["grade"], "score": r["score"],
+            "page_start": r["page_start"], "page_end": r["page_end"],
+        }
+        title_candidates.append(item)
+        accumulated.append(item)
     query_usage = dict(decompose_usage)
     for candidates, usage in results:
         query_usage["input_tokens"] += usage["input_tokens"]
@@ -334,6 +321,14 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
                 continue
             seen_ids.add(c["id"])
             accumulated.append(c)
+    # Single uncontended cross-encoder pass on the merged pool (capped at 40)
+    # before the LLM judge, instead of 2-3 concurrent ONNX calls in _search_one.
+    if not listing_query and len(accumulated) > PREFILTER_KEEP:
+        pool_slice = accumulated[:40]
+        ce_scores = cross_encoder_scores(question, [c["text"] for c in pool_slice])
+        accumulated = [
+            c for c, _ in sorted(zip(pool_slice, ce_scores), key=lambda cs: cs[1], reverse=True)
+        ][:PREFILTER_KEEP]
     # Reranked before the per-document cap — not after — so a document's
     # cap-worth of chunks is spent on ones actually judged relevant, not
     # just the ones that happened to rank highest on raw similarity.
