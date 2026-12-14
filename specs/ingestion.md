@@ -337,7 +337,13 @@ current code matches it.
   orchestration, see "Two parallel pipeline implementations" above),
   `_run_staged_ingest_job()` (staged-queue promotion), `_save_uploaded_file()`
   (per-client vault upload, a separate system). `app/ingestion/queue.py` —
-  the bounded worker pool staged-ingestion jobs run on. `app/originals.py` —
+  the bounded worker pool staged-ingestion jobs run on (hosted in
+  `app/worker.py` in production via `CLINIC_WORKER_URL`).
+  `app/ingestion/link_crawler.py` (+ `cmd/crawler/main.go` via
+  `LINK_CRAWLER_URL`) — non-blocking depth-1 background crawler that
+  extracts reference URLs from ingested KB documents, streams `.pdf` (≤25 MB)
+  or stripped HTML→`.txt` (≤5 MB) to disk, and promotes them into the KB
+  with `crawl_refs=False`. `app/originals.py` —
   archived original files, read back by `scripts/reingest_library.py`.
   `app/retrieval/pgvector_store.py` — `save_chunk_embeddings()`, the mirror
   write.

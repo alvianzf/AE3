@@ -138,9 +138,12 @@ config choice.
 
 A second, unrelated local model runs unconditionally rather than as a
 fallback: `app/retrieval/fusion.py`'s cross-encoder pre-filter (see
-`specs/retrieval-and-consult.md`), same size class and resident-model
-pattern as `local_embedder.py` but always loaded once the first real
-retrieval call hits it, not gated behind a setting.
+`specs/retrieval-and-consult.md`), `cross-encoder/ms-marco-MiniLM-L-6-v2`.
+In production, both `fusion.py` and `local_embedder.py` route inference
+to the Rust ONNX sidecar (`rust/onnx-svc/`, `clinic-onnx.service` on
+`127.0.0.1:8003` via `ONNX_SERVICE_URL`), keeping `torch`/`transformers`
+out of the Python web and worker processes (falling back to lazy local
+`torch` only when `ONNX_SERVICE_URL` is unset or unreachable).
 
 `/api/health` pings every chat-model role plus Neo4j and Postgres
 concurrently (`ThreadPoolExecutor`) and reports each independently, so a
@@ -149,11 +152,19 @@ coarse "nebius: ok/degraded" that could hide it.
 
 ## Technical Specs
 
-- **Process shape**: one FastAPI process (`app/main.py`) serving both the
-  API and, in production, the built SvelteKit static assets — no
-  separate frontend server, no job queue, no background worker process.
-  Deployed single-VPS (see `DEPLOY.md`); horizontal scaling is not
-  implemented anywhere in this codebase.
+- **Process shape**:
+  - In local dev/tests (`CLINIC_WORKER_URL` unset), one FastAPI process
+    (`app/main.py`) runs both HTTP serving and background workers.
+  - In production (see `DEPLOY.md`), workloads are split across four
+    single-VPS systemd units:
+    1. `clinic.service` (`app/main.py`, 1 async Uvicorn worker, `MemoryMax=2G`) —
+       API, SSE Consult streaming, and built SvelteKit static assets.
+    2. `clinic-worker.service` (`app/worker.py`, `127.0.0.1:8001`, `MemoryMax=3G`) —
+       background `ingestion_queue` and `link_crawler` workers.
+    3. `clinic-crawler.service` (`cmd/crawler/main.go`, `127.0.0.1:8002`, `MemoryMax=256M`) —
+       Go reference-link HTTP/HTML/PDF streaming fetcher.
+    4. `clinic-onnx.service` (`rust/onnx-svc/`, `127.0.0.1:8003`, `MemoryMax=512M`) —
+       Rust ONNX Runtime inference sidecar (`/rerank`, `/embed`).
 - **Request-time connections**: `app/db.py` opens a Postgres connection
   per call via `core_connection()`/`vault_connection()` (the latter also
   setting `search_path`) — no persistent pool object tracked in this
