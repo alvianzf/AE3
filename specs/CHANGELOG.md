@@ -1,5 +1,16 @@
 # Specs changelog
 
+## 2026-12-14 — Split Worker Architecture, Go Reference-Link Crawler & Rust ONNX Inference Sidecar
+
+- **Background Reference-Link Crawler (`app/ingestion/link_crawler.py`, `cmd/crawler/main.go`, `clinic-crawler.service`)**:
+  - When a KB document is ingested, `extract_reference_urls()` scans for `http(s)://` reference URLs (filtering localhost/private IPs, static assets, and social domains, capped at 15 per document) and enqueues them non-blockingly for depth-1 crawling (`crawl_refs=False` on crawled docs).
+  - Implemented `cmd/crawler` in Go (`127.0.0.1:8002`, `MemoryMax=256M`) to stream `.pdf` (up to 25 MB) and HTML→`.txt` (up to 5 MB) directly to disk in temp directories with Playwright fallback for Cloudflare/SPA pages, archiving each crawled document in `originals/` and ingesting it into the KB.
+- **Dedicated Worker Service (`app/worker.py`, `app/main.py`, `clinic-worker.service`)**:
+  - Split background ingestion (`ingestion_queue`) and link crawling out of the web process (`clinic.service`, `--workers 1`, `MemoryMax=2G`) into `clinic-worker.service` (`127.0.0.1:8001`, `MemoryMax=3G`) via `CLINIC_WORKER_URL`, plus a 4 GiB `/swapfile` on the VPS.
+- **Rust ONNX Inference Sidecar (`rust/onnx-svc/`, `app/retrieval/fusion.py`, `app/clients/local_embedder.py`, `clinic-onnx.service`)**:
+  - Built `clinic-onnx` in Rust (`axum` + `ort` + `tokenizers` + `hf-hub`) on `127.0.0.1:8003` (`MemoryMax=512M`) serving `/rerank` (`Xenova/ms-marco-MiniLM-L-6-v2`) and `/embed` (`Xenova/all-MiniLM-L6-v2`).
+  - Deferred `torch` / `transformers` imports inside `_load()` and routed `cross_encoder_scores()` and `LocalEmbedderClient.embed()` through `ONNX_SERVICE_URL` so Python web and worker processes avoid loading ~450 MiB of PyTorch per process.
+
 ## 2026-12-13 — Multi-Language Default Initial Intake, KB-Only Functional Lab Ranges & PDF Summary/Disclaimer
 
 - **Default Initial Health Questionnaire (EN / NL / FR)**

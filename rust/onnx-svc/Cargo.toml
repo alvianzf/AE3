@@ -1,0 +1,13 @@
+[package]
+name = "clinic-onnx"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.7"
+hf-hub = "0.4"
+ort = { version = "2.0.0-rc.9", features = ["download-binaries", "copy-dylibs"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+tokio = { version = "1", features = ["full"] }

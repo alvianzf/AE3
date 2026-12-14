@@ -99,7 +99,10 @@ no longer gates anything once v2 is deployed.
 | Piece | Detail |
 |---|---|
 | App | `/opt/clinic`, venv at `/opt/clinic/.venv`, systemd unit `clinic` |
-| App server | gunicorn (1 `uvicorn.workers.UvicornWorker`) on `127.0.0.1:8000`, `MemoryMax=4G` — see "Zero-downtime reload" below |
+| App server | gunicorn (1 `uvicorn.workers.UvicornWorker`) on `127.0.0.1:8000`, `MemoryMax=2G`, forwards background jobs to `CLINIC_WORKER_URL` — see "Zero-downtime reload" below |
+| Worker | `clinic-worker.service` (`uvicorn app.worker:app` on `127.0.0.1:8001`, `MemoryMax=3G`) — runs `ingestion_queue` & `link_crawler` isolated from live web traffic |
+| Go Crawler | `clinic-crawler.service` (`/opt/clinic/bin/clinic-crawler` on `127.0.0.1:8002`, `MemoryMax=256M`) — streams reference PDFs & HTML→TXT to disk |
+| Rust ONNX | `clinic-onnx.service` (`/opt/clinic/bin/clinic-onnx` on `127.0.0.1:8003`, `MemoryMax=512M`) — serves `/rerank` & `/embed` without PyTorch in Python workers |
 | NGINX | `/etc/nginx/sites-available/clinic` (80 + 443, plus a `default_server` catch-all — see "TLS today" above), shared body in `snippets/clinic-proxy.conf` |
 | Origin TLS | real Let's Encrypt cert (certbot), `/etc/letsencrypt/live/functionalhealthcollab.com/` — the old self-signed one at `/etc/nginx/origin-tls/` is no longer referenced by any server block, left on disk unused |
 | Real client IP | `/etc/nginx/conf.d/cloudflare-realip.conf` still exists but is now vestigial — nothing is Cloudflare-proxied anymore, so it never matches |

@@ -22,8 +22,10 @@ but worth knowing it's the same shape of cost).
 """
 from __future__ import annotations
 
-import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+import json
+import logging
+import os
+import urllib.request
 
 _MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
@@ -32,28 +34,56 @@ _MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 # trimmed to about 25 with no recall loss on recall_eval.py's cases).
 PREFILTER_KEEP = 25
 
+_log = logging.getLogger(__name__)
 _tokenizer = None
 _model = None
+_torch = None
 
 
 def _load():
-    global _tokenizer, _model
+    global _tokenizer, _model, _torch
     if _model is None:
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        _torch = torch
         _tokenizer = AutoTokenizer.from_pretrained(_MODEL_NAME)
         _model = AutoModelForSequenceClassification.from_pretrained(_MODEL_NAME)
         _model.eval()
-    return _tokenizer, _model
+    return _tokenizer, _model, _torch
+
+
+def _remote_rerank(query: str, passages: list[str], service_url: str) -> list[float] | None:
+    try:
+        req = urllib.request.Request(
+            f"{service_url.rstrip('/')}/rerank",
+            data=json.dumps({"query": query, "passages": passages}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        scores = data.get("scores")
+        if isinstance(scores, list) and len(scores) == len(passages):
+            return [float(s) for s in scores]
+    except Exception as exc:
+        _log.debug("ONNX rerank service unavailable (%s); falling back to local torch", exc)
+    return None
 
 
 def cross_encoder_scores(query: str, passages: list[str]) -> list[float]:
     """One relevance logit per passage (higher = more relevant), batched
-    — same batched-forward-pass reasoning as local_embedder.py's embed(),
-    except each input here is a (query, passage) pair, not a lone
-    passage, so the batch is kept smaller to bound peak activation
-    memory the same way."""
+    — uses the Rust ONNX sidecar when `ONNX_SERVICE_URL` is configured,
+    keeping `torch` out of the Python process's RAM."""
     if not passages:
         return []
-    tokenizer, model = _load()
+    onnx_url = os.environ.get("ONNX_SERVICE_URL", "").strip()
+    if onnx_url:
+        remote = _remote_rerank(query, passages, onnx_url)
+        if remote is not None:
+            return remote
+
+    tokenizer, model, torch = _load()
     _BATCH = 16
     out: list[float] = []
     for i in range(0, len(passages), _BATCH):

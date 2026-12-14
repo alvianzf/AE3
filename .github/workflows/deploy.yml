@@ -95,6 +95,14 @@ jobs:
           go mod tidy
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o clinic-crawler .
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust ONNX sidecar
+        working-directory: rust/onnx-svc
+        run: |
+          cargo build --release
+
       - name: Configure deploy key
         run: |
           install -m 700 -d ~/.ssh
@@ -124,6 +132,10 @@ jobs:
           ssh $SSH_OPTS "$USER@$HOST" 'mkdir -p /opt/clinic/bin'
           rsync -az -e "ssh $SSH_OPTS" \
             cmd/crawler/clinic-crawler "$USER@$HOST:/opt/clinic/bin/clinic-crawler"
+          rsync -az -e "ssh $SSH_OPTS" \
+            rust/onnx-svc/target/release/clinic-onnx "$USER@$HOST:/opt/clinic/bin/clinic-onnx"
+          rsync -az -e "ssh $SSH_OPTS" \
+            rust/onnx-svc/target/release/libonnxruntime*.so* "$USER@$HOST:/opt/clinic/bin/" || true
 
       - name: Install deps and restart the service
         env:
@@ -133,8 +145,11 @@ jobs:
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes "$USER@$HOST" '
             set -e
             chown -R clinic:clinic /opt/clinic/app /opt/clinic/web-build /opt/clinic/requirements.txt /opt/clinic/bin
-            chmod +x /opt/clinic/bin/clinic-crawler
+            chmod +x /opt/clinic/bin/clinic-crawler /opt/clinic/bin/clinic-onnx
             sudo -u clinic /opt/clinic/.venv/bin/pip install -q -r /opt/clinic/requirements.txt
+            if systemctl list-unit-files | grep -q "^clinic-onnx.service"; then
+              systemctl restart clinic-onnx
+            fi
             if systemctl list-unit-files | grep -q "^clinic-crawler.service"; then
               systemctl restart clinic-crawler
             fi

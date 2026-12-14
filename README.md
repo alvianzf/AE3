@@ -20,16 +20,17 @@ Functional Health Collab is a full-stack clinical knowledge library, practitione
   - `(practitioner)` — Patient charts, collapsible-sidebar Consult workspace (client history, full-record & lab-report grounded chat, auto-routed document uploads to Client Record or Personal Library, and side-by-side Drafts/Client Record), KB-grounded functional biomarker flagging, PDF client reports with consultation summary & medical disclaimer, and library Q&A
   - `(public)` & `intake/` — Public site, practitioner directory, and no-login multi-language (`EN`/`NL`/`FR`) client intake questionnaires with seeded default initial intake forms
 
-### Ingestion & Hybrid OCR Pipeline (`app/ingestion/`)
-- **Staged Promotion Queue (`queue.py`)**: Concurrency-bounded `asyncio.Queue` worker pool backed by `ingestion_jobs` in Postgres.
-- **Hybrid Two-Tier Parallel OCR (`ocr.py`)**: Rich text-layer PDFs pass through at zero OCR cost; scanned, watermarked, or chart/diagram-heavy pages are rasterized on the main thread and OCR'd concurrently (`ThreadPoolExecutor`, 6 workers) via Tier 1 local CPU OCR (`rapidocr_onnxruntime` / `pytesseract`) or Tier 2 Vision VLM (Anthropic Claude Vision with automatic credit-exhaustion fallback to Nebius `nvidia/Nemotron-3.5-Super-VL`).
-- **Source Card & Graph Extraction (`pipeline.py`)**:
-  - `read_source()` samples start, middle, and end of long documents to generate title, summary, topics, `doc_type`, and reliability grade (`1–10`), with post-processing to prevent clinical tag leakage onto marketing/admin documents.
-  - Chunks are embedded, mirrored to `pgvector`, and processed in parallel for Neo4j entity/relationship extraction.
+- **Ingestion & Hybrid OCR Pipeline (`app/ingestion/`, `app/worker.py`, `cmd/crawler/`)**:
+  - **Isolated Worker (`app/worker.py`)**: Background ingestion (`ingestion_queue`) and reference-link crawling run in a dedicated `clinic-worker` service so heavy PDF/OCR/Chromium jobs never block or OOM the web API.
+  - **Reference-Link Crawler (`app/ingestion/link_crawler.py`, `cmd/crawler/`)**: Extracts reference URLs from ingested KB documents and crawls them depth-1 in the background via a lightweight Go HTTP/HTML-stripping service (`clinic-crawler`, streaming `.pdf` and `.txt` to disk with Playwright fallback), archiving them in `originals/` and indexing them into the KB.
+  - **Hybrid Two-Tier Parallel OCR (`ocr.py`)**: Rich text-layer PDFs pass through at zero OCR cost; scanned, watermarked, or chart/diagram-heavy pages are rasterized on the main thread and OCR'd concurrently (`ThreadPoolExecutor`, 6 workers) via Tier 1 local CPU OCR (`rapidocr_onnxruntime` / `pytesseract`) or Tier 2 Vision VLM (Anthropic Claude Vision with automatic credit-exhaustion fallback to Nebius `nvidia/Nemotron-3.5-Super-VL`).
+  - **Source Card & Graph Extraction (`pipeline.py`)**:
+    - `read_source()` samples start, middle, and end of long documents to generate title, summary, topics, `doc_type`, and reliability grade (`1–10`), with post-processing to prevent clinical tag leakage onto marketing/admin documents.
+    - Chunks are embedded, mirrored to `pgvector`, and processed in parallel for Neo4j entity/relationship extraction.
 
-### Retrieval & Verification Pipeline (`app/retrieval/`, `app/reasoning/`)
+### Retrieval & Verification Pipeline (`app/retrieval/`, `app/reasoning/`, `rust/onnx-svc/`)
 - **Multi-mode Retrieval**:
-  - **General lookup (`general_lookup.py`)**: `pgvector` semantic + Postgres full-text search, Reciprocal Rank Fusion (`fusion.py`), and cross-encoder / LLM reranking.
+  - **General lookup (`general_lookup.py`)**: `pgvector` semantic + Postgres full-text search, Reciprocal Rank Fusion (`fusion.py`), and cross-encoder reranking via the Rust ONNX sidecar (`rust/onnx-svc/`, avoiding per-worker PyTorch RAM overhead).
   - **Deep research (`traversal.py`, `ppr.py`)**: Seed search + HippoRAG 2 Personalized PageRank over `Chunk <-> Entity <-> Chunk` subgraphs + LLM-judged graph traversal.
   - **Agentic retrieval (`agentic.py`)**: Iterative multi-step search and synthesis.
 - **Grounded Reasoning & Verification (`reasoner.py`, `llm_checker.py`, `citation_gate.py`)**:
@@ -76,7 +77,9 @@ Each role is independently configurable via environment variables (`app/config.p
 ## Repository layout
 
 ```text
-app/            FastAPI backend, ingestion, retrieval, reasoning, Postgres/Neo4j stores
+app/            FastAPI backend, worker entrypoint, ingestion, retrieval, reasoning, Postgres/Neo4j stores
+cmd/crawler/    Go reference-link crawler & streaming PDF/HTML fetcher microservice
+rust/onnx-svc/  Rust ONNX Runtime sidecar for cross-encoder reranking & local embeddings
 web/            SvelteKit frontend (admin, practitioner, public, intake)
 tests/          Unit and integration test suites
 scripts/        Migration, evaluation, and VPS operational scripts

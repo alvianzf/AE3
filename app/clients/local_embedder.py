@@ -14,23 +14,49 @@ normal app boot).
 """
 from __future__ import annotations
 
-import torch
-from transformers import AutoModel, AutoTokenizer
+import json
+import logging
+import os
+import urllib.request
 
 _MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 DIMENSIONS = 384
 
+_log = logging.getLogger(__name__)
 _tokenizer = None
 _model = None
+_torch = None
 
 
 def _load():
-    global _tokenizer, _model
+    global _tokenizer, _model, _torch
     if _model is None:
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+
+        _torch = torch
         _tokenizer = AutoTokenizer.from_pretrained(_MODEL_NAME)
         _model = AutoModel.from_pretrained(_MODEL_NAME)
         _model.eval()
-    return _tokenizer, _model
+    return _tokenizer, _model, _torch
+
+
+def _remote_embed(texts: list[str], service_url: str) -> list[list[float]] | None:
+    try:
+        req = urllib.request.Request(
+            f"{service_url.rstrip('/')}/embed",
+            data=json.dumps({"texts": texts}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        embs = data.get("embeddings")
+        if isinstance(embs, list) and len(embs) == len(texts):
+            return embs
+    except Exception as exc:
+        _log.debug("ONNX embed service unavailable (%s); falling back to local torch", exc)
+    return None
 
 
 class LocalEmbedderClient:
@@ -41,12 +67,26 @@ class LocalEmbedderClient:
         """No credentials to validate (CPU-local, no API key) — just
         confirms the model actually loads, the equivalent failure mode
         a real provider's ping() would catch."""
+        onnx_url = os.environ.get("ONNX_SERVICE_URL", "").strip()
+        if onnx_url:
+            try:
+                with urllib.request.urlopen(f"{onnx_url.rstrip('/')}/health", timeout=5) as resp:
+                    if resp.status == 200:
+                        return
+            except Exception:
+                pass
         _load()
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        tokenizer, model = _load()
+        onnx_url = os.environ.get("ONNX_SERVICE_URL", "").strip()
+        if onnx_url:
+            remote = _remote_embed(texts, onnx_url)
+            if remote is not None:
+                return remote
+
+        tokenizer, model, torch = _load()
         # Batched, not one forward pass over the whole document — found
         # live, 2026-11-04: a single large book's passage list (671 pages,
         # thousands of passages) ran through tokenizer(texts, padding=
