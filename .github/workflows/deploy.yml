@@ -84,6 +84,17 @@ jobs:
           npm ci
           npm run build
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build Go link crawler
+        working-directory: cmd/crawler
+        run: |
+          go mod tidy
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o clinic-crawler .
+
       - name: Configure deploy key
         run: |
           install -m 700 -d ~/.ssh
@@ -110,6 +121,9 @@ jobs:
             web/build/ "$USER@$HOST:/opt/clinic/web-build/"
           rsync -az -e "ssh $SSH_OPTS" \
             requirements.txt "$USER@$HOST:/opt/clinic/requirements.txt"
+          ssh $SSH_OPTS "$USER@$HOST" 'mkdir -p /opt/clinic/bin'
+          rsync -az -e "ssh $SSH_OPTS" \
+            cmd/crawler/clinic-crawler "$USER@$HOST:/opt/clinic/bin/clinic-crawler"
 
       - name: Install deps and restart the service
         env:
@@ -118,8 +132,15 @@ jobs:
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes "$USER@$HOST" '
             set -e
-            chown -R clinic:clinic /opt/clinic/app /opt/clinic/web-build /opt/clinic/requirements.txt
+            chown -R clinic:clinic /opt/clinic/app /opt/clinic/web-build /opt/clinic/requirements.txt /opt/clinic/bin
+            chmod +x /opt/clinic/bin/clinic-crawler
             sudo -u clinic /opt/clinic/.venv/bin/pip install -q -r /opt/clinic/requirements.txt
+            if systemctl list-unit-files | grep -q "^clinic-crawler.service"; then
+              systemctl restart clinic-crawler
+            fi
+            if systemctl list-unit-files | grep -q "^clinic-worker.service"; then
+              systemctl restart clinic-worker
+            fi
             # Graceful reload, not restart: gunicorn (the process manager as
             # of 2026-09-18, see requirements.txt) keeps the listening
             # socket open across a SIGHUP and hands off to a freshly-booted

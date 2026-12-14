@@ -49,6 +49,7 @@ from .clients.llm_client import ping_role
 from .clients.llm_client import set_provider as set_llm_provider
 from .graph import schema as graph_schema
 from .graph import store
+from .ingestion import link_crawler
 from .ingestion import pipeline as ingestion_pipeline
 from .ingestion import queue as ingestion_queue
 from .patient.context import PatientContext, get_patient_context, load_relevant_documents
@@ -185,17 +186,15 @@ async def lifespan(app: FastAPI):
         vault.ensure_schema(practitioner["id"])
     for schema_name in db.list_vault_schemas():
         vault.ensure_schema_by_name(schema_name)
-    # Any ingestion job still 'running' at boot died with whatever worker
-    # was running its background thread (a graceful reload that outlasted
-    # its drain window, a crash, a hard restart) — it can never finish or
-    # update itself again, so leaving it 'running' would strand its
-    # progress bar forever instead of surfacing a real, retryable error.
-    core_store.fail_orphaned_ingestion_jobs()
-    # Starts the bounded worker pool new ingest jobs are queued onto
-    # (app/ingestion/queue.py) — after fail_orphaned_ingestion_jobs()
-    # above, so a job this boot inherited from a dead process is already
-    # resolved to a clear error before any new work can start.
-    ingestion_queue.start_workers()
+    # When CLINIC_WORKER_URL is set (and this is the web process), background
+    # ingestion and link crawling live in the dedicated `clinic-worker` service
+    # so heavy PDF/OCR/Chromium jobs never contend with live web requests.
+    worker_url = os.environ.get("CLINIC_WORKER_URL", "").strip()
+    if os.environ.get("CLINIC_ROLE") == "worker" or not worker_url:
+        core_store.fail_orphaned_ingestion_jobs()
+        ingestion_queue.start_workers()
+        link_crawler.register_processor(_process_crawled_reference)
+        link_crawler.start_workers()
     usage_sampler_task = asyncio.create_task(_sample_usage_loop())
     yield
     usage_sampler_task.cancel()
@@ -554,6 +553,7 @@ def _run_ingest(
     pre_write_check=lambda: True,
     owner_practitioner_id: str | None = None,
     uploaded_by: str = "",
+    crawl_refs: bool = True,
 ) -> dict:
     """Read → tag → grade → split into passages → write — the slow half of
     ingestion, run synchronously by the direct-upload routes below but
@@ -738,6 +738,17 @@ def _run_ingest(
         logging.exception("pgvector mirror failed for %s (Neo4j write already succeeded)",
                           result["id"])
 
+    if crawl_refs:
+        ref_urls = link_crawler.extract_reference_urls(body, exclude_url=origin or None)
+        if ref_urls:
+            link_crawler.enqueue_links(
+                ref_urls,
+                owner=owner_practitioner_id,
+                personal=owner_practitioner_id is not None,
+                uploaded_by=uploaded_by,
+                doc_kind="article",
+            )
+
     return result
 
 
@@ -916,6 +927,7 @@ def _run_staged_ingest_job(
     original: tuple[bytes | Path, str, str] | None,
     personal: bool = False,
     uploaded_by: str = "",
+    crawl_refs: bool = True,
 ) -> None:
     """Runs in Starlette's threadpool after the response for
     POST /api/staged/{id}/ingest (or the batch route) has already been sent
@@ -949,6 +961,7 @@ def _run_staged_ingest_job(
             pre_write_check=lambda: not _is_job_cancelled(job_id, staged_id, owner),
             owner_practitioner_id=owner if personal else None,
             uploaded_by=uploaded_by,
+            crawl_refs=crawl_refs,
         )
         # _run_ingest() archives its own copy of the file under the *new*
         # source's id (originals.save_from_path) — the staged copy under the
@@ -969,6 +982,7 @@ def _run_staged_ingest_job(
 def _promote_staged_async(
     staged_id: str, kind: str, origin: str, owner: str | None,
     replaces: str, personal: bool = False, uploaded_by: str = "",
+    crawl_refs: bool = True,
 ) -> dict:
     """Looks up the staged item and runs the same synchronous duplicate
     check _ingest_pages() always has, then hands the slow remainder to
@@ -1013,13 +1027,65 @@ def _promote_staged_async(
 
     body, digest, page_count = _prep_and_check_duplicate(pages, filename, replaces)
 
+    worker_url = os.environ.get("CLINIC_WORKER_URL", "").strip()
+    if worker_url and os.environ.get("CLINIC_ROLE") != "worker":
+        try:
+            import urllib.request as _urlreq
+            req = _urlreq.Request(
+                f"{worker_url.rstrip('/')}/internal/enqueue-ingest",
+                data=json.dumps({
+                    "staged_id": staged_id, "kind": kind, "origin": origin,
+                    "owner": owner, "replaces": replaces, "personal": personal,
+                    "uploaded_by": uploaded_by, "crawl_refs": crawl_refs,
+                }).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with _urlreq.urlopen(req, timeout=10) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            logging.warning("clinic-worker unavailable (%s); falling back to local queue", exc)
+
     job = core_store.create_ingestion_job(staged_id, owner, filename)
     ingestion_queue.enqueue(
         job["id"], _run_staged_ingest_job, job["id"], staged_id, owner, staged["kind"],
         pages, body, digest, page_count, filename, kind, origin, replaces, original,
-        personal=personal, uploaded_by=uploaded_by,
+        personal=personal, uploaded_by=uploaded_by, crawl_refs=crawl_refs,
     )
     return {"job_id": job["id"]}
+
+
+def _process_crawled_reference(
+    url: str, owner: str | None, personal: bool, uploaded_by: str, doc_kind: str,
+) -> None:
+    """Background worker callback for link_crawler: fetches a referenced URL
+    to a temp `.pdf` or `.txt` file on disk, checks for duplicates, archives
+    the original file under a staged source, and promotes it through the
+    concurrency-bounded `ingestion_queue` (with `crawl_refs=False`)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="refcrawl_") as tmp_dir:
+        _file_kind, tmp_path, filename, media_type = link_crawler.fetch_url_to_temp_file(
+            url, Path(tmp_dir))
+        pages = _extract_pages_from_path(filename, tmp_path)
+        try:
+            _prep_and_check_duplicate(pages, filename, replaces="")
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                logging.info("link crawler: skipping duplicate content from %s", url)
+                return
+            raise
+
+        staged = core_store.create_staged_source(
+            "file", filename, media_type, pages,
+            created_by=owner or "admin", source_url=url,
+        )
+        originals.save_from_path(staged["id"], tmp_path, filename)
+        _promote_staged_async(
+            staged["id"], kind=doc_kind, origin=url, owner=owner,
+            replaces="", personal=personal, uploaded_by=uploaded_by,
+            crawl_refs=False,
+        )
 
 
 @app.post("/api/staged")
