@@ -274,6 +274,7 @@ class GraphTraversalRetriever:
                     accessible_private_ids=self.accessible_private_ids,
                     folder=self.folder, topic=self.topic,
                     top_k=self.max_candidates_per_hop,
+                    weights=self.weights,
                 )
             except Exception:
                 candidates = []
@@ -386,6 +387,7 @@ def two_stage_discover(
             accessible_private_ids=accessible_private_ids,
             folder=folder, topic=topic,
             top_k=cfg.traversal_stage1_hop_limit,
+            weights=weights,
         )
     except Exception:
         raw_neighbors = []

@@ -1,5 +1,11 @@
 # Specs changelog
 
+## 2026-12-14 — Graph PPR Upgrade (`Entity->Entity` Bridges, Cypher Scoping & Trust Weighting)
+
+- **PPR Subgraph & Calculation Upgrade (`app/graph/store.py`, `app/retrieval/ppr.py`, `app/retrieval/traversal.py`)**:
+  - Updated `fetch_ppr_subgraph()` to push `is_private` / `accessible_private_ids`, `folder_path`, and `topic` filters directly into Cypher before `LIMIT`, use directed `COUNT { (e)<-[:MENTIONS]-() }`, and traverse 1-hop typed `(e1:Entity)-[r]-(e2:Entity)` clinical bridges (`type(r) <> 'MENTIONS'`).
+  - Updated `rank_ppr_candidates()` to accept `weights` (including `CITES`-inherited weights) and `seed_scores`, weighting PPR output by `0.7 + 0.06 * trust` so higher-trust sources rank ahead of lower-trust neighbors.
+
 ## 2026-12-14 — Split Worker Architecture, Go Reference-Link Crawler & Rust ONNX Inference Sidecar
 
 - **Background Reference-Link Crawler (`app/ingestion/link_crawler.py`, `cmd/crawler/main.go`, `clinic-crawler.service`)**:

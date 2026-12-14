@@ -1483,27 +1483,52 @@ def fetch_ppr_subgraph(
     seed_ids: list[str],
     max_degree: int = 300,
     max_chunks: int = 180,
+    accessible_private_ids: set[str] | None = None,
+    folder: str = "",
+    topic: str = "",
 ) -> dict:
-    """Fetch a bounded local Chunk-Entity-Chunk subgraph around `seed_ids`
-    with inverse-degree weights `1 / sqrt(deg(e))` for Personalized PageRank
-    propagation (`app/retrieval/ppr.py`)."""
+    """Fetch a bounded local Chunk-Entity-Entity-Chunk subgraph around
+    `seed_ids` with inverse-degree weights `1 / sqrt(deg(e))`, 1-hop typed
+    Entity->Entity clinical bridges, and Cypher-level scope/privacy filters
+    for Personalized PageRank propagation (`app/retrieval/ppr.py`)."""
     if not seed_ids:
         return {"edges": [], "chunks": {}}
     import math
+    accessible = list(accessible_private_ids or set())
+    folder = (folder or "").strip().strip("/")
+    topic = (topic or "").strip()
+
+    scope_where = (
+        "WHERE (coalesce(doc.is_private, false) = false OR doc.id IN $accessible) "
+        "AND ($folder = '' OR coalesce(doc.folder_path, '') = $folder "
+        "     OR coalesce(doc.folder_path, '') STARTS WITH $folder_prefix) "
+        "AND ($topic = '' OR $topic IN coalesce(doc.topics, []))"
+    )
+    scope_params = {
+        "accessible": accessible,
+        "folder": folder,
+        "folder_prefix": f"{folder}/" if folder else "",
+        "topic": topic,
+    }
+
     edges: list[tuple[str, str, float]] = []
     chunks: dict[str, dict] = {}
+    entity_ids: list[str] = []
+    seen_entities: set[str] = set()
+
     with session() as s:
-        # 1. Seed chunks -> degree-bounded entities -> neighbor chunks
+        # 1. Seed chunks -> degree-bounded entities -> scoped neighbor chunks
         recs = s.run(
-            """
+            f"""
             UNWIND $seed_ids AS sid
-            MATCH (seed:Chunk {id: sid})-[:MENTIONS]->(e:Entity)
-            WITH seed, e, COUNT { (e)--() } AS deg
+            MATCH (seed:Chunk {{id: sid}})-[:MENTIONS]->(e:Entity)
+            WITH seed, e, COUNT {{ (e)<-[:MENTIONS]-() }} AS deg
             WHERE deg >= 2 AND deg <= $max_degree
             ORDER BY deg ASC
             WITH seed, e, deg LIMIT 250
             MATCH (e)<-[:MENTIONS]-(nbr:Chunk)
             MATCH (doc:Document)-[:HAS_CHUNK]->(nbr)
+            {scope_where}
             RETURN seed.id AS seed_id, e.id AS entity_id, deg,
                    nbr.id AS id, nbr.text AS text, nbr.chunk_index AS chunk_index,
                    nbr.page_start AS page_start, nbr.page_end AS page_end,
@@ -1514,6 +1539,7 @@ def fetch_ppr_subgraph(
             LIMIT $max_rows
             """,
             seed_ids=seed_ids, max_degree=max_degree, max_rows=max_chunks * 3,
+            **scope_params,
         )
         for r in recs:
             d = dict(r)
@@ -1524,13 +1550,17 @@ def fetch_ppr_subgraph(
             edges.append((sid, eid, w))
             edges.append((eid, d["id"], w))
             chunks.setdefault(d["id"], d)
+            if eid not in seen_entities:
+                seen_entities.add(eid)
+                entity_ids.append(eid)
 
         # 2. Direct NEXT_CHUNK sequence links from seed chunks
         seq_recs = s.run(
-            """
+            f"""
             UNWIND $seed_ids AS sid
-            MATCH (seed:Chunk {id: sid})-[:NEXT_CHUNK]-(nbr:Chunk)
+            MATCH (seed:Chunk {{id: sid}})-[:NEXT_CHUNK]-(nbr:Chunk)
             MATCH (doc:Document)-[:HAS_CHUNK]->(nbr)
+            {scope_where}
             RETURN seed.id AS seed_id,
                    nbr.id AS id, nbr.text AS text, nbr.chunk_index AS chunk_index,
                    nbr.page_start AS page_start, nbr.page_end AS page_end,
@@ -1541,12 +1571,47 @@ def fetch_ppr_subgraph(
             LIMIT $max_seq
             """,
             seed_ids=seed_ids, max_seq=len(seed_ids) * 2,
+            **scope_params,
         )
         for r in seq_recs:
             d = dict(r)
             sid = d.pop("seed_id")
             edges.append((sid, d["id"], 0.6))
             chunks.setdefault(d["id"], d)
+
+        # 3. 1-hop typed Entity -> Entity clinical bridges
+        if entity_ids:
+            rel_recs = s.run(
+                f"""
+                UNWIND $entity_ids AS eid
+                MATCH (e1:Entity {{id: eid}})-[r]-(e2:Entity)
+                WHERE type(r) <> 'MENTIONS'
+                WITH e1, e2, COUNT {{ (e2)<-[:MENTIONS]-() }} AS deg2
+                WHERE deg2 >= 1 AND deg2 <= $max_degree
+                WITH e1, e2, deg2 LIMIT 120
+                MATCH (e2)<-[:MENTIONS]-(nbr:Chunk)
+                MATCH (doc:Document)-[:HAS_CHUNK]->(nbr)
+                {scope_where}
+                RETURN e1.id AS e1_id, e2.id AS e2_id, deg2,
+                       nbr.id AS id, nbr.text AS text, nbr.chunk_index AS chunk_index,
+                       nbr.page_start AS page_start, nbr.page_end AS page_end,
+                       doc.id AS document_id, doc.title AS document_title, doc.grade AS grade,
+                       coalesce(doc.is_private, false) AS is_private,
+                       coalesce(doc.folder_path, '') AS folder_path,
+                       coalesce(doc.topics, []) AS topics
+                LIMIT $max_rel_rows
+                """,
+                entity_ids=entity_ids[:60], max_degree=max_degree,
+                max_rel_rows=max_chunks, **scope_params,
+            )
+            for r in rel_recs:
+                d = dict(r)
+                deg2 = max(1, int(d.pop("deg2", 1)))
+                e1_id = d.pop("e1_id")
+                e2_id = d.pop("e2_id")
+                edges.append((e1_id, e2_id, 0.8))
+                edges.append((e2_id, d["id"], 1.0 / math.sqrt(deg2)))
+                chunks.setdefault(d["id"], d)
 
     return {"edges": edges, "chunks": chunks}
 

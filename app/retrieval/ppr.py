@@ -80,26 +80,40 @@ def rank_ppr_candidates(
     topic: str = "",
     top_k: int = 15,
     max_degree: int = 300,
+    weights: dict[str, int] | None = None,
+    seed_scores: dict[str, float] | None = None,
 ) -> list[dict]:
-    """Fetch the local degree-bounded Chunk-Entity-Chunk subgraph around
-    `seed_ids`, run Personalized PageRank, and return the top-`top_k`
-    unvisited neighbor chunks ordered by PPR score."""
+    """Fetch the local degree-bounded Chunk-Entity-Entity-Chunk subgraph
+    around `seed_ids`, run Personalized PageRank, and return the top-`top_k`
+    unvisited neighbor chunks ordered by trust-adjusted PPR score."""
     if not seed_ids:
         return []
     accessible_private_ids = accessible_private_ids or set()
+    weights = weights or {}
     subgraph = store.fetch_ppr_subgraph(
-        seed_ids, max_degree=max_degree, max_chunks=max(120, top_k * 12),
+        seed_ids,
+        max_degree=max_degree,
+        max_chunks=max(120, top_k * 12),
+        accessible_private_ids=accessible_private_ids,
+        folder=folder,
+        topic=topic,
     )
     edges = subgraph.get("edges") or []
     chunks = subgraph.get("chunks") or {}
     if not edges or not chunks:
         return []
 
-    # Rank-decayed seed prior so top seeds anchor PPR mass
-    seed_weights = {
-        sid: 1.0 / math.log2(idx + 2.0)
-        for idx, sid in enumerate(seed_ids)
-    }
+    # Relevance-weighted / rank-decayed seed prior so top seeds anchor PPR mass
+    if seed_scores:
+        seed_weights = {
+            sid: max(0.05, float(seed_scores.get(sid, 1.0 / math.log2(idx + 2.0))))
+            for idx, sid in enumerate(seed_ids)
+        }
+    else:
+        seed_weights = {
+            sid: 1.0 / math.log2(idx + 2.0)
+            for idx, sid in enumerate(seed_ids)
+        }
     scores = personalized_pagerank(edges, seed_weights)
 
     ranked: list[tuple[float, dict]] = []
@@ -114,7 +128,10 @@ def rank_ppr_candidates(
             continue
         sc = scores.get(cid, 0.0)
         if sc > 0:
-            ranked.append((sc, {**chunk, "ppr_score": sc}))
+            doc_id = chunk.get("document_id")
+            trust = max(1, min(10, int(weights.get(doc_id, chunk.get("grade") or 5))))
+            weighted_sc = sc * (0.7 + 0.06 * trust)
+            ranked.append((weighted_sc, {**chunk, "ppr_score": weighted_sc}))
 
     ranked.sort(key=lambda x: x[0], reverse=True)
     return [c for _, c in ranked[:top_k]]

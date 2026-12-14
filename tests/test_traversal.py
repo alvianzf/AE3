@@ -263,6 +263,30 @@ class TraversalStoppingTests(unittest.TestCase):
             ranked = rank_ppr_candidates(["s1"], visited_ids={"s1"}, accessible_private_ids=set())
         self.assertEqual([c["id"] for c in ranked], ["c1"])
 
+    def test_rank_ppr_candidates_applies_source_trust_weights(self):
+        from app.retrieval.ppr import rank_ppr_candidates
+        subgraph = {
+            "edges": [("s1", "e1", 0.8), ("e1", "c_low", 0.8), ("e1", "c_high", 0.8)],
+            "chunks": {
+                "c_low": {
+                    "id": "c_low", "text": "low trust", "document_id": "d_low",
+                    "document_title": "Low", "grade": 2, "is_private": False,
+                    "folder_path": "", "topics": [],
+                },
+                "c_high": {
+                    "id": "c_high", "text": "high trust", "document_id": "d_high",
+                    "document_title": "High", "grade": 2, "is_private": False,
+                    "folder_path": "", "topics": [],
+                },
+            },
+        }
+        with patch("app.retrieval.ppr.store.fetch_ppr_subgraph", return_value=subgraph), \
+             patch("app.retrieval.ppr.store.in_scope", return_value=True):
+            ranked = rank_ppr_candidates(
+                ["s1"], visited_ids={"s1"}, weights={"d_high": 10, "d_low": 1}
+            )
+        self.assertEqual([c["id"] for c in ranked], ["c_high", "c_low"])
+
 
 if __name__ == "__main__":
     unittest.main()
