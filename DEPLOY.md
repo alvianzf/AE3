@@ -141,9 +141,14 @@ Easy to lose in a rewrite and each breaks a core feature silently:
   `chunkedUpload.ts` is ever raised, raise this alongside it or a chunk
   upload from a slow connection will time out server-side.
 
-### One systemd setting this app depends on: `MemoryMax`
+### Systemd `MemoryMax` & Swap
 
-`/etc/systemd/system/clinic.service`'s `MemoryMax` is **6G** (raised from
+With the split architecture, `clinic.service`'s `MemoryMax` is **2G**
+(1 async web worker, no PyTorch), `clinic-worker.service` is **3G**
+(ingestion, OCR, Chromium), `clinic-crawler.service` is **256M**, and
+`clinic-onnx.service` is **512M**, backed by a **4 GiB `/swapfile`** on SSD
+as a safety buffer. (Previously, a single monolith `clinic.service` required
+**6G** to survive concurrent PDF/PyTorch spikes.)
 4G, 2026-11-03 — see "Second raise" below), not the original 500M.
 **Without headroom here, the app can OOM-kill itself outright**, not
 just fail one request — found live, 2026-09-14, repeatedly, against
@@ -275,7 +280,7 @@ out of the automated deploy workflow so it doesn't add apt/download
 overhead to every single push:
 
 ```bash
-sudo -u clinic /opt/clinic/.venv/bin/playwright install chromium
+sudo -u clinic -H /opt/clinic/.venv/bin/playwright install chromium
 playwright install-deps chromium   # as root — installs system libs (fonts, libnss3, etc.)
 ```
 
