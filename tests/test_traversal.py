@@ -287,6 +287,32 @@ class TraversalStoppingTests(unittest.TestCase):
             )
         self.assertEqual([c["id"] for c in ranked], ["c_high", "c_low"])
 
+    def test_link_entity_synonyms_creates_same_as_for_high_similarity(self):
+        from unittest.mock import MagicMock
+        from app.graph import store
+
+        mock_sess = MagicMock()
+        mock_sess.run.return_value.data.return_value = [
+            {"id": "e1", "name": "magnesium glycinate", "type": "Nutrient"},
+            {"id": "e2", "name": "magnesium bisglycinate", "type": "Nutrient"},
+            {"id": "e3", "name": "ferritin", "type": "Biomarker"},
+        ]
+        ctx = MagicMock()
+        ctx.__enter__.return_value = mock_sess
+        ctx.__exit__.return_value = False
+
+        def fake_embed(texts):
+            mapping = {
+                "magnesium glycinate": [1.0, 0.0],
+                "magnesium bisglycinate": [0.98, 0.199],  # dot = 0.98 >= 0.92
+                "ferritin": [0.0, 1.0],
+            }
+            return [mapping[t] for t in texts]
+
+        with patch("app.graph.store.session", return_value=ctx):
+            linked = store.link_entity_synonyms(["magnesium glycinate"], threshold=0.92, embed_fn=fake_embed)
+        self.assertEqual(linked, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

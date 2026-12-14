@@ -769,6 +769,13 @@ def _run_ingest(
         except Exception:
             logging.warning("link_citation failed (%s -> %s)", parent_document_id, result["id"], exc_info=True)
 
+    try:
+        ent_names = [e["name"] for ents in (entities_per_passage or []) if ents for e in ents if e.get("name")]
+        if ent_names:
+            store.link_entity_synonyms(ent_names)
+    except Exception:
+        logging.debug("entity synonym linking skipped", exc_info=True)
+
     if crawl_refs:
         ref_urls = link_crawler.extract_reference_urls(body, exclude_url=origin or None)
         if ref_urls:

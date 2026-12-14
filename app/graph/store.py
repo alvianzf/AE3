@@ -1657,6 +1657,92 @@ def link_citation(parent_document_id: str, child_document_id: str, url: str = ""
     return True
 
 
+def link_entity_synonyms(
+    entity_names: list[str],
+    *,
+    threshold: float = 0.92,
+    max_existing: int = 2500,
+    embed_fn=None,
+) -> int:
+    """Auto-link newly ingested Entity nodes to existing semantically-equivalent
+    Entity nodes (`[:SAME_AS {score}]`) using the Rust ONNX embedder.
+
+    Because `fetch_ppr_subgraph()` traverses 1-hop `Entity -[r]- Entity`
+    edges (`type(r) <> 'MENTIONS'`), `[:SAME_AS]` links let PPR bridge
+    synonyms (e.g. 'vitamin d3' <-> 'cholecalciferol') automatically without
+    destructive node merges. Best-effort; skips when `ONNX_SERVICE_URL` is
+    unset (unless `embed_fn` is provided for tests).
+    """
+    import os
+    names = sorted({canon(n) for n in entity_names if n and n.strip()})
+    if not names:
+        return 0
+    if embed_fn is None:
+        if not os.environ.get("ONNX_SERVICE_URL", "").strip():
+            return 0
+        from ..clients.local_embedder import LocalEmbedderClient
+        client = LocalEmbedderClient()
+        embed_fn = client.embed
+
+    with session() as s:
+        existing = s.run(
+            "MATCH (e:Entity) RETURN e.id AS id, e.name AS name, coalesce(e.type, 'Unknown') AS type "
+            "LIMIT $lim",
+            lim=max_existing,
+        ).data()
+    if not existing:
+        return 0
+
+    existing_by_name = {r["name"]: r for r in existing if r.get("name")}
+    target_names = [n for n in names if n in existing_by_name]
+    pool_names = [r["name"] for r in existing if r.get("name")]
+    if not target_names or len(pool_names) < 2:
+        return 0
+
+    all_texts = list(dict.fromkeys(target_names + pool_names))
+    try:
+        vecs = embed_fn(all_texts)
+    except Exception:
+        return 0
+    vec_by_name = {t: v for t, v in zip(all_texts, vecs)}
+
+    pairs: list[dict] = []
+    for n in target_names:
+        v1 = vec_by_name.get(n)
+        if not v1:
+            continue
+        t1 = existing_by_name[n]["type"]
+        id1 = existing_by_name[n]["id"]
+        for m in pool_names:
+            if m == n:
+                continue
+            t2 = existing_by_name[m]["type"]
+            if t1 != "Unknown" and t2 != "Unknown" and t1 != t2:
+                continue
+            v2 = vec_by_name.get(m)
+            if not v2:
+                continue
+            sim = sum(a * b for a, b in zip(v1, v2))
+            if sim >= threshold:
+                pairs.append({"id1": id1, "id2": existing_by_name[m]["id"], "score": round(float(sim), 4)})
+
+    if not pairs:
+        return 0
+    with session() as s:
+        s.run(
+            """
+            UNWIND $pairs AS p
+            MATCH (a:Entity {id: p.id1})
+            WITH a, p
+            MATCH (b:Entity {id: p.id2})
+            MERGE (a)-[r:SAME_AS]->(b)
+            SET r.score = p.score
+            """,
+            pairs=pairs[:200],
+        )
+    return len(pairs[:200])
+
+
 def expand_citation_weights(weights: dict[str, int]) -> dict[str, int]:
     """Propagate practitioner per-source weights along `(:Document)-[:CITES]->(:Document)`
     so crawled reference documents inherit the practitioner's weight for the
