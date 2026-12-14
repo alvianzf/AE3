@@ -250,15 +250,12 @@ def answer(question: str, patient: PatientContext, traversal: TraversalResult,
     # consult prompt could let the model "think" for minutes before ever
     # emitting answer text. 20,000 is still far above any real answer's
     # length (chat_json's own established ceiling for this reason).
-    # General Lookup is the fast-response mode: skip hidden chain-of-thought
-    # thinking tokens (same as answer_streaming(..., allow_thinking=False)) so
-    # multi-part questions finish in ~10-20s instead of burning 100s+ thinking.
-    extra = (
-        {"extra_body": {**NO_THINKING, "reasoning_effort": "minimal"}}
-        if traversal.stopped_reason == "general_lookup"
-        else {}
-    )
-    text, usage = get_client(Role.REASONER).chat_text(
+    # General Lookup is the fast-response mode: reuse _reasoner_stream_kwargs
+    # with allow_thinking=False (matching answer_streaming) so it swaps to
+    # DeepSeek-V4.1-Flash instead of burning 50-160s on hidden thinking tokens.
+    client = get_client(Role.REASONER)
+    extra = _reasoner_stream_kwargs(client, allow_thinking=(traversal.stopped_reason != "general_lookup"))
+    text, usage = client.chat_text(
         REASONER_SYSTEM, prompt,
         max_tokens=8_192 if traversal.stopped_reason == "general_lookup" else 16_384,
         **extra)

@@ -269,7 +269,9 @@ class LLMClient:
         return parsed, usage
 
     def chat_text(self, system: str, prompt: str, max_tokens: int = 100_000,
-                 extra_body: dict | None = None) -> tuple[str, dict]:
+                 extra_body: dict | None = None,
+                 model_override: str | None = None,
+                 fallback_model: str | None = None) -> tuple[str, dict]:
         """One free-text call. Returns (text, usage). Bounded by
         _CHAT_TIMEOUT_SECONDS — see chat_json's docstring.
 
@@ -284,15 +286,29 @@ class LLMClient:
         thin, generic passthrough rather than special-casing a model name.
         """
         self._check_budget()
-        response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
-            model=self.model,
-            max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-            extra_body=extra_body,
-        )
+        model_to_use = model_override or self.model
+        try:
+            response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
+                model=model_to_use,
+                max_tokens=max_tokens,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                extra_body=extra_body,
+            )
+        except Exception:
+            if not fallback_model or fallback_model == model_to_use:
+                raise
+            response = self._client.with_options(timeout=_CHAT_TIMEOUT_SECONDS).chat.completions.create(
+                model=fallback_model,
+                max_tokens=max_tokens,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                extra_body=extra_body,
+            )
         text = (response.choices[0].message.content or "").strip()
         usage = self._usage(response)
         self._record_usage(usage)
