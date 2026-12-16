@@ -9,6 +9,7 @@ there (mirrored at ingest time, not looked up from Neo4j).
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 from ..clients.llm_client import NO_THINKING, Role, get_client
@@ -216,8 +217,19 @@ def _search_one(sub_question: str, patient: PatientContext, min_grade: int, top_
     return candidates, query_usage
 
 
+_LIBRARY_WIDE_RE = re.compile(
+    r"\b(?:everything|all\b[^.?!\n]{0,40}\b(?:in|across|from)\s+(?:the\s+)?(?:entire\s+|whole\s+)?library"
+    r"|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?library|across\s+all\s+sources)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_library_wide_query(question: str) -> bool:
+    return bool(_LIBRARY_WIDE_RE.search(question or ""))
+
+
 def _needs_decomposition(question: str, recent_turns: str) -> bool:
-    if recent_turns:
+    if recent_turns or _is_library_wide_query(question):
         return True
     q = question.strip()
     if len(q) >= 120 or ";" in q or q.count("?") > 1:
@@ -279,6 +291,8 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     else:
         sub_queries, decompose_usage = [question], dict(_ZERO_USAGE)
     listing_query = is_source_listing_query(question)
+    library_wide = _is_library_wide_query(question)
+    search_k = max(k, 25) if (listing_query or library_wide) else k
     with ThreadPoolExecutor(max_workers=max(2, len(sub_queries) + 1)) as pool:
         title_future = pool.submit(
             search_titles,
@@ -289,7 +303,7 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
             folder=folder, topic=topic,
         )
         futures = [
-            pool.submit(_search_one, sq, patient, min_grade, k,
+            pool.submit(_search_one, sq, patient, min_grade, search_k,
                        accessible_private_ids, folder, topic)
             for sq in sub_queries
         ]
@@ -380,10 +394,11 @@ def lookup(question: str, patient: PatientContext, min_grade: int,
     # a more relevant passage away for an equally-trusted but off-topic one.
     per_doc_count: dict[str, int] = {}
     capped = []
-    max_total = max(k, 30) if listing_query else k
+    max_total = max(k, 30) if listing_query else (max(k, 28) if library_wide else k)
+    per_doc_cap = min(2, cfg.traversal_max_chunks_per_document_final) if library_wide else cfg.traversal_max_chunks_per_document_final
     for c in accumulated:
         doc_id = c["document_id"]
-        if per_doc_count.get(doc_id, 0) >= cfg.traversal_max_chunks_per_document_final:
+        if per_doc_count.get(doc_id, 0) >= per_doc_cap:
             continue
         per_doc_count[doc_id] = per_doc_count.get(doc_id, 0) + 1
         capped.append(c)
