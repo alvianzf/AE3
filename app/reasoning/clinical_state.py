@@ -221,3 +221,64 @@ def infer_marker_system(label: str) -> str:
         if any(kw in low for kw in keywords):
             return system
     return "other"
+
+
+INTAKE_ATM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "antecedents": {"type": "array", "items": {"type": "string"}},
+        "triggers": {"type": "array", "items": {"type": "string"}},
+        "mediators": {"type": "array", "items": {"type": "string"}},
+        "conditions": {"type": "array", "items": {"type": "string"}},
+        "medications": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["antecedents", "triggers", "mediators", "conditions", "medications"],
+    "additionalProperties": False,
+}
+
+INTAKE_ATM_SYSTEM = (
+    "You are a Functional Medicine clinician reviewing a client's submitted intake questionnaire. "
+    "Extract only facts explicitly stated in the Q&A into:\n"
+    "- antecedents: genetic, developmental, family history, or early-life predisposing factors\n"
+    "- triggers: infections, traumas, hormonal transitions, stress events, or exposures that initiated symptoms\n"
+    "- mediators: ongoing sleep, gut, stress, diet, or lifestyle factors perpetuating symptoms\n"
+    "- conditions: diagnosed conditions or primary chronic symptoms\n"
+    "- medications: current prescription medications or supplements\n\n"
+    "Never invent or infer items not present in the Q&A. Keep each item concise (under 12 words)."
+)
+
+
+def extract_intake_atm(practitioner_id: str, client_id: str, questionnaire_title: str, qa_text: str) -> None:
+    """Background task: turns a submitted intake Q&A into a Functional Medicine
+    ATM Matrix entry plus deduplicated condition/medication entries."""
+    if not qa_text.strip():
+        return
+    try:
+        res, _usage = get_client(Role.CHECKER).chat_json(
+            INTAKE_ATM_SYSTEM, qa_text[:12_000], INTAKE_ATM_SCHEMA, extra_body=NO_THINKING)
+    except Exception:
+        _log.exception("intake ATM extraction failed (client %s)", client_id)
+        return
+    try:
+        existing = vault.list_entries(practitioner_id, client_id) if hasattr(vault, "list_entries") else []
+        existing_texts = {f"{e.get('kind')}:{(e.get('content') or '').strip().lower()}" for e in existing}
+        for cond in (res.get("conditions") or [])[:8]:
+            c = str(cond).strip()
+            if c and f"condition:{c.lower()}" not in existing_texts:
+                vault.add_entry(practitioner_id, client_id, "condition", c)
+                existing_texts.add(f"condition:{c.lower()}")
+        for med in (res.get("medications") or [])[:12]:
+            m = str(med).strip()
+            if m and f"medication:{m.lower()}" not in existing_texts:
+                vault.add_entry(practitioner_id, client_id, "medication", m)
+                existing_texts.add(f"medication:{m.lower()}")
+        sections = []
+        for key, title in (("antecedents", "Antecedents"), ("triggers", "Triggers"), ("mediators", "Mediators")):
+            vals = [str(v).strip() for v in (res.get(key) or []) if str(v).strip()]
+            if vals:
+                sections.append(f"**{title}:** " + "; ".join(vals))
+        if sections:
+            atm_body = f"#### Functional Medicine ATM Matrix ({questionnaire_title})\n\n" + "\n\n".join(sections)
+            vault.add_entry(practitioner_id, client_id, "history", atm_body)
+    except Exception:
+        _log.exception("saving intake ATM entries failed (client %s)", client_id)

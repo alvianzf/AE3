@@ -1325,7 +1325,7 @@ def delete_client_document_chunks(practitioner_id: str, file_id: str) -> None:
 
 # --- Session documents (clinician note / client report) -----------------------
 
-DOCUMENT_KINDS = ("clinician_note", "client_report")
+DOCUMENT_KINDS = ("clinician_note", "client_report", "care_plan")
 DOCUMENT_STATUSES = ("draft", "final")
 
 

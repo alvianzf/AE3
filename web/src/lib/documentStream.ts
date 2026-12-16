@@ -19,7 +19,7 @@ export type DocumentDraftEvent =
 export async function* streamDocumentDraft(
 	clientId: string,
 	sessionId: string,
-	kind: 'clinician_note' | 'client_report',
+	kind: 'clinician_note' | 'client_report' | 'care_plan',
 	instruction?: string,
 	signal?: AbortSignal
 ): AsyncGenerator<DocumentDraftEvent> {

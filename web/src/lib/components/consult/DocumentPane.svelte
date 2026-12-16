@@ -21,7 +21,7 @@
 	import ImageCropModal from './ImageCropModal.svelte';
 	import SourcePicker from './SourcePicker.svelte';
 
-	type Kind = 'clinician_note' | 'client_report';
+	type Kind = 'clinician_note' | 'client_report' | 'care_plan';
 
 	let {
 		clientId,
@@ -63,7 +63,8 @@
 
 	const KIND_LABEL: Record<Kind, string> = {
 		clinician_note: 'Practitioner Note',
-		client_report: 'Client Report'
+		client_report: 'Client Report',
+		care_plan: 'Care Plan'
 	};
 
 	// Prevents the autosave below from firing on the programmatic
@@ -312,13 +313,13 @@
 	// Tracks how many chat turns were incorporated when each document kind was
 	// loaded or last regenerated so the button can surface "Update from chat"
 	// on demand instead of firing 2 background LLM redrafts on every turn.
-	let syncedTurns = $state<Record<Kind, number>>({ clinician_note: 0, client_report: 0 });
+	let syncedTurns = $state<Record<Kind, number>>({ clinician_note: 0, client_report: 0, care_plan: 0 });
 	let trackedSessionId = '';
 	$effect(() => {
 		if (sessionId !== trackedSessionId) {
 			trackedSessionId = sessionId;
 			const n = turns?.length ?? 0;
-			syncedTurns = { clinician_note: n, client_report: n };
+			syncedTurns = { clinician_note: n, client_report: n, care_plan: n };
 		}
 	});
 	const hasNewTurns = $derived((turns?.length ?? 0) > syncedTurns[kind]);
@@ -409,7 +410,7 @@
 		{focusMode ? 'Exit focus' : 'Focus'}
 	</button>
 	<div class="doc-tabs">
-		{#each ['clinician_note', 'client_report'] as const as k}
+		{#each ['clinician_note', 'client_report', 'care_plan'] as const as k}
 			<button type="button" class:on={kind === k} onclick={() => (kind = k)}>{KIND_LABEL[k]}</button>
 		{/each}
 	</div>

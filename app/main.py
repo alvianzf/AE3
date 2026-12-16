@@ -3303,7 +3303,7 @@ class IntakeSubmitIn(BaseModel):
 
 
 @app.post("/api/intake/{token}/submit")
-def submit_intake(token: str, body: IntakeSubmitIn) -> dict:
+def submit_intake(token: str, body: IntakeSubmitIn, background_tasks: BackgroundTasks) -> dict:
     practitioner_id, link = _active_intake_link(token)
 
     if link["kind"] == "upload":
@@ -3344,6 +3344,17 @@ def submit_intake(token: str, body: IntakeSubmitIn) -> dict:
     vault.save_questionnaire_response(
         practitioner_id, client_id, questionnaire["id"], questionnaire["version"], answers)
     _ingest_questionnaire_response(practitioner_id, client_id, questionnaire, answers)
+    prompt_by_id = {q["id"]: q["prompt"] for q in questionnaire["questions"]}
+    qa_text = "\n\n".join(
+        f"Q: {prompt_by_id[qid]}\nA: {ans}"
+        for qid, ans in answers.items()
+        if qid in prompt_by_id and ans not in (None, "", [])
+    )
+    if qa_text:
+        background_tasks.add_task(
+            clinical_state.extract_intake_atm, practitioner_id, client_id,
+            questionnaire["title"], qa_text,
+        )
     vault.submit_intake_link(practitioner_id, token, client_id)
     vault.log(practitioner_id, "client", "intake questionnaire submitted",
               questionnaire["title"], client_id)

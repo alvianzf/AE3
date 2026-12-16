@@ -25,7 +25,7 @@
 	// `activePane` only matters below 980px, where the 3-column grid
 	// collapses to one visible pane at a time (CSS, @media block below).
 	let activePane = $state<'sessions' | 'chat' | 'doc'>('chat');
-	let docKind = $state<'clinician_note' | 'client_report'>('clinician_note');
+	let docKind = $state<'clinician_note' | 'client_report' | 'care_plan'>('clinician_note');
 	// Temporarily widens the document pane while actively drafting a long
 	// client report (ux-implementation-spec.md#2) — toggled from inside
 	// DocumentPane itself.
@@ -48,7 +48,7 @@
 			window.localStorage.setItem('fhc_consult_doc_collapsed', docPaneCollapsed ? '1' : '0');
 		}
 	}
-	const EMPTY_DOCUMENTS = { clinician_note: null, client_report: null };
+	const EMPTY_DOCUMENTS = { clinician_note: null, client_report: null, care_plan: null };
 	let documents = $state<Record<string, any>>({ ...EMPTY_DOCUMENTS });
 
 	// A citation or AI-drafted paragraph in the document can point back at
@@ -86,6 +86,28 @@
 	let rightTab = $state<'drafts' | 'record'>('drafts');
 	let clientRecord = $state<{ entries: any[]; clinical_state: any[] }>({ entries: [], clinical_state: [] });
 	let loadingRecord = $state(false);
+	const consultFlaggedMarkers = $derived(
+		(clientRecord.clinical_state ?? []).filter((m: any) => m.flag === 'high' || m.flag === 'low')
+	);
+	const consultFlaggedHighlights = $derived.by(() => {
+		const out: Array<{ text: string; source: string }> = [];
+		for (const e of clientRecord.entries ?? []) {
+			const src = e.file?.original_name ?? e.kind;
+			for (const h of e.file?.ai_highlights ?? []) {
+				if (h?.severity === 'flag' && h?.text) out.push({ text: h.text, source: src });
+			}
+		}
+		return out;
+	});
+	const CONSULT_STARTERS = [
+		{ label: 'Interpret flagged labs', prompt: 'Interpret all flagged functional lab markers and missing values for this client, explaining root-cause mechanisms.' },
+		{ label: 'Check interactions', prompt: 'Review all active medications, supplements, and gut/liver findings for contraindications or timing cautions.' },
+		{ label: 'Build 3-phase protocol', prompt: 'Design a sequenced 3-phase functional medicine protocol (Phase 1: Gut/Foundations, Phase 2: Targeted Repletion & Detox, Phase 3: Maintenance) with follow-up labs.' },
+		{ label: 'Missing follow-up labs', prompt: 'What targeted follow-up lab panels or missing markers are indicated next based on this client’s current chart?' }
+	];
+	function applyStarterPrompt(promptText: string) {
+		question = promptText;
+	}
 
 	async function loadClientRecord(id: string) {
 		if (!id) {
@@ -1033,6 +1055,32 @@
 					{/if}
 				</div>
 			{:else}
+				<div class="client-ctx-strip">
+					<div class="ccs-top">
+						<div class="ccs-who">
+							<strong>{selectedClient?.name ?? 'Client'}</strong>
+							{#if selectedClient?.dob}<span class="hint">DOB {selectedClient.dob}</span>{/if}
+							{#if selectedClient?.country}<span class="hint">· {selectedClient.country}</span>{/if}
+						</div>
+						<a class="ccs-link" href="/practitioner/clients/{clientId}">Open Chart →</a>
+					</div>
+					{#if consultFlaggedMarkers.length || consultFlaggedHighlights.length}
+						<div class="ccs-flags">
+							{#each consultFlaggedMarkers.slice(0, 6) as m (m.id)}
+								<button type="button" class="ccs-flag-chip" onclick={() => applyStarterPrompt(`Explain ${m.display_label} (${m.value ?? ''} ${m.unit ?? ''}) for this client and what functional interventions are indicated.`)}>
+									{m.display_label}: <strong>{m.value ?? '—'} {m.unit ?? ''}</strong> ({m.flag})
+								</button>
+							{/each}
+							{#if !consultFlaggedMarkers.length}
+								{#each consultFlaggedHighlights.slice(0, 2) as h}
+									<button type="button" class="ccs-flag-chip" onclick={() => applyStarterPrompt(`Address this finding from ${h.source}: ${h.text}`)}>
+										{h.source}: {h.text.slice(0, 75)}{h.text.length > 75 ? '…' : ''}
+									</button>
+								{/each}
+							{/if}
+						</div>
+					{/if}
+				</div>
 				{#if loadingSummary}
 					<div class="briefing-loading" aria-live="polite">
 						<Spinner size={18} />
@@ -1082,7 +1130,12 @@
 
 				{#if sessionId && !turns.length && !pendingQuestion && !loadingSummary}
 					<div class="start-prompt">
-						<p class="hint">Consultation session active. Ask a question about {selectedClient?.name} or explore clinical findings below.</p>
+						<p class="hint">Consultation session active. Ask a question about {selectedClient?.name} or pick a clinical starter:</p>
+						<div class="starter-chips">
+							{#each CONSULT_STARTERS as st}
+								<button type="button" class="starter-chip" onclick={() => applyStarterPrompt(st.prompt)}>{st.label}</button>
+							{/each}
+						</div>
 					</div>
 				{/if}
 
@@ -1226,7 +1279,7 @@
 				Drafts
 			</button>
 			<button type="button" class:on={rightTab === 'record'} onclick={() => { rightTab = 'record'; loadClientRecord(clientId); }} disabled={!clientId}>
-				Client Record ({clientRecord.entries.length})
+				Chart &amp; Markers ({clientRecord.entries.length})
 			</button>
 		</div>
 
@@ -1238,11 +1291,45 @@
 					<p class="hint"><Spinner size={14} /> Loading client record…</p>
 				{:else}
 					<div class="rec-head">
-						<strong>{selectedClient?.name ?? 'Client'}&rsquo;s Record</strong>
+						<strong>{selectedClient?.name ?? 'Client'}&rsquo;s Chart</strong>
 						<button type="button" class="quick-entry-btn" onclick={() => (quickEntryOpen = true)}>
 							<Icon name="plus" size={12} /> Add
 						</button>
 					</div>
+
+					{#if consultFlaggedMarkers.length}
+						<div class="rec-section">
+							<h4>Flagged Functional Markers ({consultFlaggedMarkers.length})</h4>
+							<ul class="rec-list">
+								{#each consultFlaggedMarkers as m (m.id)}
+									<li>
+										<div class="rec-row-top">
+											<strong>{m.display_label}</strong>
+											<Chip tone="warn">{m.flag}</Chip>
+										</div>
+										<div class="hint">{m.value ?? '—'} {m.unit ?? ''} {#if m.reference_range}(Ref: {m.reference_range}){/if}</div>
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{/if}
+
+					{#if consultFlaggedHighlights.length}
+						<div class="rec-section">
+							<h4>Key Lab &amp; File Findings ({consultFlaggedHighlights.length})</h4>
+							<ul class="rec-list">
+								{#each consultFlaggedHighlights.slice(0, 6) as h}
+									<li>
+										<div class="rec-row-top">
+											<Chip tone="warn">Flagged</Chip>
+											<span class="hint">{h.source}</span>
+										</div>
+										<div class="rec-md">{h.text}</div>
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{/if}
 
 					<div class="rec-section">
 						<h4>Entries &amp; Labs ({clientRecord.entries.length})</h4>
@@ -1308,6 +1395,29 @@
 </Dialog>
 
 <style>
+	.client-ctx-strip {
+		padding: .6rem .85rem; margin-bottom: .75rem; border: 1px solid var(--line);
+		border-radius: var(--r); background: var(--panel-2); display: grid; gap: .4rem;
+	}
+	.ccs-top { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+	.ccs-who { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; font-size: var(--text-xs); }
+	.ccs-link { font-size: var(--text-xs); font-weight: 650; color: var(--accent-ink); text-decoration: none; }
+	.ccs-link:hover { text-decoration: underline; }
+	.ccs-flags { display: flex; flex-wrap: wrap; gap: .35rem; }
+	.ccs-flag-chip {
+		border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+		background: color-mix(in srgb, var(--danger-soft) 50%, var(--panel));
+		color: var(--ink); border-radius: 999px; padding: .2rem .6rem; font: inherit;
+		font-size: .72rem; cursor: pointer; text-align: left;
+	}
+	.ccs-flag-chip:hover { border-color: var(--danger); }
+	.starter-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+	.starter-chip {
+		border: 1px solid var(--line); background: var(--panel); color: var(--ink-2);
+		border-radius: 999px; padding: .35rem .75rem; font: inherit; font-size: var(--text-xs);
+		font-weight: 600; cursor: pointer;
+	}
+	.starter-chip:hover { border-color: var(--accent); color: var(--accent-ink); }
 	/* Consult Draft Editor: a third column, the document pane, alongside
 	   the pre-existing sidebar + chat. 230px / flexible / 420px, same
 	   min-width:0 discipline as the two columns already had. */

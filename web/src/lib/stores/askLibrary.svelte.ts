@@ -13,9 +13,10 @@ export const AGENT_LABELS: Record<string, string> = {
 };
 
 export const EXAMPLES = [
-	'Interactions between magnesium glycinate and SSRIs',
-	'Latest evidence on continuous glucose monitoring in non-diabetics',
-	'Thyroid panel reference ranges across labs'
+	'Optimal functional range for ferritin & iron markers',
+	'DUTCH 16-OH-E1 & estrogen detoxification pathways',
+	'TSH & free T3 functional targets vs conventional ranges',
+	'Oral iron cautions in gut dysbiosis'
 ];
 
 export interface LibraryThread {

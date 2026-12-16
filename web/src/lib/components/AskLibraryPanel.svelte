@@ -65,6 +65,11 @@
 				</button>
 			{/each}
 		</div>
+		<div class="chip-row">
+			{#each EXAMPLES as ex}
+				<button type="button" class="example-chip" onclick={() => askLibrary.useExample(ex)}>{ex}</button>
+			{/each}
+		</div>
 	{/if}
 
 	<form class="al-composer" onsubmit={submit}>

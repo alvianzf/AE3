@@ -32,7 +32,7 @@
 	const tourSteps = $derived(isPro ? PRO_TOUR_STEPS : BASIC_TOUR_STEPS);
 	const PRO_HREFS = new Set(PRO_FEATURES.map((f) => f.href));
 	const items = $derived([
-		{ href: '/practitioner', label: 'Home', icon: 'home', primary: true },
+		{ href: '/practitioner', label: 'Today', icon: 'home', primary: true },
 		{ href: '/practitioner/consult', label: 'Consult', icon: 'message', primary: true },
 		{ href: '/practitioner/clients', label: 'Clients', icon: 'users', primary: true },
 		// Hidden from nav for now (2026-11-26) — there's no email client

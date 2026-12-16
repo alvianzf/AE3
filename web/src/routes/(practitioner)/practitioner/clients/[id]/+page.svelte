@@ -190,7 +190,8 @@
 	// the document pane that produced it.
 	const DOCUMENT_KIND_LABELS: Record<string, string> = {
 		clinician_note: 'Practitioner Note',
-		client_report: 'Client Report'
+		client_report: 'Client Report',
+		care_plan: 'Care Plan'
 	};
 
 	// A session's own generated documents, shown inline under it in the
@@ -410,6 +411,9 @@
 	});
 	const flaggedHighlights = $derived(allHighlights.filter((h) => h.severity === 'flag'));
 	const flaggedDisplayCount = $derived(flaggedMarkers.length || flaggedHighlights.length);
+	const atmEntry = $derived(
+		entries.find((e: any) => (e.content ?? '').includes('Functional Medicine ATM Matrix'))
+	);
 	function previewExcerpt(raw: string): string {
 		const cleaned = raw
 			.replace(/^([^\n:]+?\.(?:pdf|png|jpg|jpeg|txt|csv))\s*\(([^)]+)\):\s*/is, '')
@@ -622,6 +626,17 @@
 						</div>
 					{/if}
 				</div>
+
+				{#if atmEntry}
+					<div class="rail-section card-section">
+						<div class="section-head">
+							<h2>ATM Matrix (Antecedents · Triggers · Mediators)</h2>
+						</div>
+						<div class="record-md answer">
+							{@html renderAnswerHtml(formatClientRecordMarkdown(atmEntry.content))}
+						</div>
+					</div>
+				{/if}
 
 				{#if groupedEntries.condition?.length || groupedEntries.medication?.length}
 					<div class="rail-section card-section">

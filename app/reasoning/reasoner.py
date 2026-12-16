@@ -801,9 +801,22 @@ CLIENT_REPORT_SYSTEM = (
     "where it overrides the general structure above."
 )
 
+CARE_PLAN_SYSTEM = (
+    "You are drafting a structured Functional Medicine Care Plan for a practitioner "
+    "based strictly on the consultation transcript, the client's clinical record, "
+    "and the cited knowledge base passages.\n\n"
+    "Structure:\n"
+    "1. **Priority Targets & Root Drivers** (flagged functional markers & systems)\n"
+    "2. **Phased Interventions (Phase 1: Foundations / Gut, Phase 2: Targeted Repletion & Detox, Phase 3: Maintenance)** — include supplement/lifestyle options, timing, and contraindications or medication-interaction cautions\n"
+    "3. **Nutrition & Lifestyle Focus**\n"
+    "4. **Follow-Up Lab Schedule** (specific markers and re-test window)\n\n"
+    "Cite supporting knowledge base sources inline as [1], [2]. Never invent doses, ranges, or claims outside the provided context."
+)
+
 _DOCUMENT_SYSTEM = {
     "clinician_note": CLINICIAN_NOTE_SYSTEM,
     "client_report": CLIENT_REPORT_SYSTEM,
+    "care_plan": CARE_PLAN_SYSTEM,
 }
 
 # Same bracket-group shape renderAnswerHtml (web/src/lib/markdown.ts)

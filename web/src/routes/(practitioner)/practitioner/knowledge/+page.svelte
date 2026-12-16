@@ -5,6 +5,7 @@
 	import { get, put, post, del, ApiError } from '$lib/api';
 	import { chunkedUpload } from '$lib/chunkedUpload';
 	import { toast } from '$lib/stores/toast';
+	import { askLibrary } from '$lib/stores/askLibrary.svelte';
 	import { fuzzyMatch } from '$lib/fuzzy';
 	import DataTable from '$lib/components/DataTable.svelte';
 	import Chip from '$lib/components/Chip.svelte';
@@ -289,6 +290,24 @@
 		}
 	}
 
+	let bulkWeight = $state(3);
+	let applyingBulk = $state(false);
+	async function applyBulkWeight() {
+		if (!filtered.length || applyingBulk) return;
+		applyingBulk = true;
+		try {
+			await Promise.all(
+				filtered.map((s: any) => put(fetch, `/me/knowledge/${s.id}/weight`, { weight: bulkWeight }))
+			);
+			toast(`Applied weight ${bulkWeight} to ${filtered.length} source${filtered.length === 1 ? '' : 's'}.`);
+			await invalidateAll();
+		} catch (err: any) {
+			toast(err.message, 'alert');
+		} finally {
+			applyingBulk = false;
+		}
+	}
+
 	// A practitioner can delete their own private document themselves —
 	// unlike the shared library, which stays an admin-only decision
 	// (specs/v6.10/01).
@@ -448,6 +467,13 @@
 				{/each}
 			</select>
 		{/if}
+		{#if (activeFolder || q.trim()) && filtered.length}
+			<div class="bulk-weight">
+				<span class="hint">Bulk weight ({filtered.length}):</span>
+				<input type="number" min="0" max="5" bind:value={bulkWeight} aria-label="Bulk weight" />
+				<Button variant="outlined" onclick={applyBulkWeight} loading={applyingBulk}>Apply</Button>
+			</div>
+		{/if}
 	</div>
 	<DataTable
 		columns={[{ key: 'title', label: 'Source', sortable: true }, { key: 'folder', label: 'Folder' }, { key: 'grade', label: 'Grade' }, { key: 'weight', label: 'Your weight' }, { key: 'actions', label: '' }]}
@@ -479,6 +505,7 @@
 </div></div>
 
 {#snippet uploadActions()}
+	<Button variant="outlined" onclick={() => askLibrary.open()}><Icon name="search" size={14} />Test retrieval</Button>
 	{#if data.canUploadLibrary}
 		<Button onclick={() => { uploadMode = 'shared'; ingestOpen = true; }}>+ Add resources</Button>
 	{/if}
@@ -558,6 +585,8 @@
 </Dialog>
 
 <style>
+	.bulk-weight { display: flex; align-items: center; gap: .4rem; margin-left: auto; }
+	.bulk-weight input { width: 3.4rem; }
 	input[type='number'] { width: 4rem; border: none; border-bottom: 1px solid var(--line-2); border-radius: 0; padding: .3rem .1rem; background: none; }
 	input[type='number']:focus { outline: none; border-bottom-color: var(--accent); }
 	.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }

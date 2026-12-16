@@ -13,20 +13,34 @@
 	]);
 	const showChecklist = $derived(isPro && !steps.every((s) => s.done));
 
+	const flaggedClients = $derived((data.clients ?? []).filter((c: any) => (c.flagged_count ?? 0) > 0));
+	const draftReportClients = $derived((data.clients ?? []).filter((c: any) => (c.draft_report_count ?? 0) > 0));
 	const tiles = $derived.by(() => {
 		const intake = data.notifications?.unviewed_intake ?? 0;
 		return [
-			{ label: 'Consults logged', value: data.recentSessions?.length ?? 0, icon: 'message', href: '/practitioner/consult' },
-			{ label: 'Active clients', value: data.clients?.length ?? 0, icon: 'users', href: '/practitioner/clients' },
-			{ label: 'Unviewed intake', value: intake, icon: 'clipboard', href: intake > 0 ? '/practitioner/clients?filter=intake' : '/practitioner/clients', warn: intake > 0 }
-			// "New contacts" tile removed alongside the Contacts nav item
-			// (2026-11-26) — no email client wired up yet to act on one.
+			{ label: 'Flagged lab clients', value: flaggedClients.length, icon: 'watch', href: '/practitioner/clients?filter=flagged', warn: flaggedClients.length > 0 },
+			{ label: 'Draft reports', value: draftReportClients.length, icon: 'file', href: '/practitioner/clients', warn: draftReportClients.length > 0 },
+			{ label: 'Unviewed intake', value: intake, icon: 'clipboard', href: intake > 0 ? '/practitioner/clients?filter=intake' : '/practitioner/clients', warn: intake > 0 },
+			{ label: 'Active clients', value: data.clients?.length ?? 0, icon: 'users', href: '/practitioner/clients' }
 		];
 	});
 
 	const firstName = $derived((data.profile?.name ?? data.session?.name ?? '').replace(/^Dr\.?\s+/i, '').split(/\s+/)[0]);
 	const recentConsults = $derived((data.recentSessions ?? []).slice(0, 5));
 	const unviewedClients = $derived((data.clients ?? []).filter((c: any) => c.has_unviewed_intake));
+	const actionQueue = $derived.by(() => {
+		const items: Array<{ id: string; name: string; reason: string; cta: string; href: string }> = [];
+		for (const c of flaggedClients) {
+			items.push({ id: `flag-${c.id}`, name: c.name, reason: `${c.flagged_count} flagged biomarker${c.flagged_count === 1 ? '' : 's'}`, cta: 'Review Labs →', href: `/practitioner/clients/${c.id}` });
+		}
+		for (const c of draftReportClients) {
+			items.push({ id: `draft-${c.id}`, name: c.name, reason: `${c.draft_report_count} draft report waiting to finalize`, cta: 'Open Chart →', href: `/practitioner/clients/${c.id}` });
+		}
+		for (const c of unviewedClients) {
+			items.push({ id: `intake-${c.id}`, name: c.name, reason: 'New intake response ready', cta: 'Consult →', href: `/practitioner/consult?client=${c.id}` });
+		}
+		return items;
+	});
 	// tour_completed already gates the onboarding Tour (+layout.svelte), so
 	// it's a correct, free proxy for "has this practitioner been here
 	// before" — no new field needed to stop "Welcome back" showing on a
@@ -108,28 +122,28 @@
 
 				<section class="block">
 					<div class="block-head">
-						<h2>Needs attention</h2>
-						{#if unviewedClients.length}
-							<a class="see-all" href="/practitioner/clients?filter=intake">View all ({unviewedClients.length}) →</a>
+						<h2>Needs attention ({actionQueue.length})</h2>
+						{#if actionQueue.length}
+							<a class="see-all" href="/practitioner/clients">All clients →</a>
 						{/if}
 					</div>
-					{#if unviewedClients.length}
+					{#if actionQueue.length}
 						<ul class="consult-list">
-							{#each unviewedClients.slice(0, 5) as c (c.id)}
+							{#each actionQueue.slice(0, 6) as item (item.id)}
 								<li>
-									<a href="/practitioner/consult?client={c.id}">
-										<span class="avatar-sm">{(c.name ?? '?').charAt(0)}</span>
+									<a href={item.href}>
+										<span class="avatar-sm">{(item.name ?? '?').charAt(0)}</span>
 										<div class="consult-info">
-											<span class="who">{c.name}</span>
-											<span class="hint">New intake response ready · Click to start consult</span>
+											<span class="who">{item.name}</span>
+											<span class="hint">{item.reason}</span>
 										</div>
-										<span class="when">Consult →</span>
+										<span class="when">{item.cta}</span>
 									</a>
 								</li>
 							{/each}
 						</ul>
 					{:else}
-						<p class="hint empty-text" style="margin-bottom: .75rem;">All client intakes reviewed.</p>
+						<p class="hint empty-text" style="margin-bottom: .75rem;">All flagged labs, draft reports, and intakes are up to date.</p>
 						<div class="tools-grid">
 							<a class="tool-card" href="/practitioner/consult">
 								<span class="tool-ico"><Icon name="message" size={18} /></span>
