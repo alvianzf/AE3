@@ -43,14 +43,20 @@ SEARCH_QUERY_SCHEMA = {
 }
 
 SEARCH_QUERY_SYSTEM = (
-    "You form a search query for a clinical knowledge base, given a "
-    "practitioner's question and the specific patient it's about.\n\n"
+    "You form a search query for a functional medicine clinical knowledge base, "
+    "given a practitioner's question and the specific patient it's about.\n\n"
     "Ground the query in this patient's actual conditions, medications, and "
     "labs, not just the question's words — a question about a new supplement "
     "for a patient already on a specific medication should search for that "
     "medication's interactions too, not just the supplement in isolation. "
     "This is what lets the search surface a contraindication the question "
-    "itself never mentions."
+    "itself never mentions.\n\n"
+    "When a practitioner asks broadly for 'data', 'levels', 'numbers', or "
+    "'ranges' for a group (e.g. 'data on athlete', 'thyroid levels'), expand "
+    "the search query to target functional medicine biomarker levels, lab "
+    "reference ranges, and optimal clinical thresholds (such as ferritin, "
+    "iron, vitamin D, cortisol, testosterone, creatine kinase, TSH, and "
+    "performance/recovery markers) for that population."
 )
 
 
