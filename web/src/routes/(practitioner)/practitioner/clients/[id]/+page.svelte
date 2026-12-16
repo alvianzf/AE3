@@ -398,6 +398,7 @@
 		return list.sort((a, b) => (a.severity === 'flag' ? -1 : 1) - (b.severity === 'flag' ? -1 : 1));
 	});
 	const flaggedHighlights = $derived(allHighlights.filter((h) => h.severity === 'flag'));
+	const flaggedDisplayCount = $derived(flaggedMarkers.length || flaggedHighlights.length);
 	function previewExcerpt(raw: string): string {
 		const cleaned = raw
 			.replace(/^([^\n:]+?\.(?:pdf|png|jpg|jpeg|txt|csv))\s*\(([^)]+)\):\s*/is, '')
@@ -549,8 +550,8 @@
 
 	{#if active === 'overview'}
 		<div class="summary-grid">
-			<button type="button" class="summary-card" class:warn={flaggedMarkers.length > 0} onclick={() => { markerFilter = 'flagged'; markerSystemFilter = 'all'; active = 'biomarkers'; }}>
-				<span class="sc-num">{flaggedMarkers.length}</span>
+			<button type="button" class="summary-card" class:warn={flaggedDisplayCount > 0} onclick={() => { markerFilter = 'flagged'; markerSystemFilter = 'all'; active = 'biomarkers'; }}>
+				<span class="sc-num">{flaggedDisplayCount}</span>
 				<span class="sc-label">Flagged Markers</span>
 			</button>
 			<button type="button" class="summary-card" onclick={() => { markerFilter = 'all'; markerSystemFilter = 'all'; active = 'biomarkers'; }}>
@@ -752,7 +753,7 @@
 					All ({latestMarkers.length})
 				</button>
 				<button type="button" class:on={markerFilter === 'flagged'} onclick={() => (markerFilter = 'flagged')}>
-					Flagged ({flaggedMarkers.length})
+					Flagged ({flaggedDisplayCount})
 				</button>
 				<button type="button" class:on={markerFilter === 'in_range'} onclick={() => (markerFilter = 'in_range')}>
 					In Range
@@ -770,9 +771,27 @@
 		</div>
 
 		{#if !latestMarkers.length}
-			<div class="rail-section card-section">
-				<p class="hint">No biomarkers extracted yet. Upload a lab PDF in Documents &amp; Notes or add a lab entry to track longitudinal trends.</p>
-			</div>
+			{#if flaggedHighlights.length}
+				<div class="rail-section card-section">
+					<div class="section-head">
+						<h2>Flagged Lab Findings from Uploaded Reports ({flaggedHighlights.length})</h2>
+						<a class="attention-action" href="/practitioner/consult?client={data.client.id}">Analyze in Consult →</a>
+					</div>
+					<ul class="attention-highlights">
+						{#each flaggedHighlights as h}
+							<li class="ah-item ah-flag">
+								<span class="ah-badge">Flagged</span>
+								<span class="ah-src">{h.source}</span>
+								<span class="ah-text">{h.text}</span>
+							</li>
+						{/each}
+					</ul>
+				</div>
+			{:else}
+				<div class="rail-section card-section">
+					<p class="hint">No biomarkers extracted yet. Upload a lab PDF in Documents &amp; Notes or add a lab entry to track longitudinal trends.</p>
+				</div>
+			{/if}
 		{:else if !filteredBiomarkers.length}
 			<div class="rail-section card-section">
 				<p class="hint">No biomarkers match the current filter.</p>
