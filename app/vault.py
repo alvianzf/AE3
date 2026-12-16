@@ -409,7 +409,7 @@ def list_clients(practitioner_id: str) -> list[dict]:
                     WHERE cs.client_id = c.id AND cs.valid_to IS NULL
                       AND cs.flag IN ('high', 'low'))
                        AS flagged_count,
-                   (SELECT count(*) FROM documents d
+                   (SELECT count(*) FROM session_documents d
                     JOIN sessions s ON s.id = d.session_id
                     WHERE s.client_id = c.id AND d.kind = 'client_report' AND d.status = 'draft')
                        AS draft_report_count,
