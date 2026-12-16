@@ -246,6 +246,88 @@
 		prescription: 'Prescription', intake_form: 'Intake form', insurance: 'Insurance',
 		referral: 'Referral', other: 'Document'
 	};
+	const SYSTEM_LABELS: Record<string, string> = {
+		iron_cbc: 'Iron & Blood (CBC)',
+		thyroid: 'Thyroid Panel',
+		hormones: 'Hormones & DUTCH',
+		gut: 'Gut & Microbiome',
+		hpa: 'HPA & Adrenals',
+		nutrients: 'Nutrients & Methylation',
+		metabolic: 'Metabolic, Liver & Kidney',
+		inflammation: 'Inflammation & Immune',
+		other: 'Other Markers'
+	};
+	const SYSTEM_ORDER = ['iron_cbc', 'thyroid', 'hormones', 'gut', 'hpa', 'nutrients', 'metabolic', 'inflammation', 'other'];
+
+	let markerHistory = $state<any[]>(data.record?.marker_history ?? []);
+	let markerFilter = $state<'all' | 'flagged' | 'in_range'>('all');
+	let markerQuery = $state('');
+	let markerSystemFilter = $state<string>('all');
+
+	const latestMarkers = $derived.by(() => {
+		const byLabel = new Map<string, any>();
+		for (const m of clinicalState) {
+			const key = (m.label || m.display_label || '').toLowerCase().trim();
+			const prev = byLabel.get(key);
+			if (!prev || (m.valid_from || m.created_at || '') >= (prev.valid_from || prev.created_at || '')) {
+				byLabel.set(key, m);
+			}
+		}
+		return Array.from(byLabel.values());
+	});
+	const previousByLabel = $derived.by(() => {
+		const map = new Map<string, any>();
+		const grouped = new Map<string, any[]>();
+		for (const m of markerHistory) {
+			const key = (m.label || m.display_label || '').toLowerCase().trim();
+			(grouped.get(key) ?? (() => { const arr: any[] = []; grouped.set(key, arr); return arr; })()).push(m);
+		}
+		for (const [key, list] of grouped.entries()) {
+			const sorted = [...list].sort((a, b) => (b.valid_from || b.created_at || '').localeCompare(a.valid_from || a.created_at || ''));
+			if (sorted.length > 1) map.set(key, sorted[1]);
+		}
+		return map;
+	});
+	const systemsSummary = $derived.by(() => {
+		return SYSTEM_ORDER.map((sys) => {
+			const items = latestMarkers.filter((m: any) => (m.system || 'other') === sys);
+			const flagged = items.filter((m: any) => m.flag === 'high' || m.flag === 'low');
+			return {
+				key: sys,
+				label: SYSTEM_LABELS[sys],
+				total: items.length,
+				flagged,
+				items
+			};
+		}).filter((s) => s.total > 0);
+	});
+	const filteredBiomarkers = $derived.by(() => {
+		const q = markerQuery.trim().toLowerCase();
+		return latestMarkers.filter((m: any) => {
+			if (markerFilter === 'flagged' && m.flag !== 'high' && m.flag !== 'low') return false;
+			if (markerFilter === 'in_range' && m.flag !== 'in_range') return false;
+			if (markerSystemFilter !== 'all' && (m.system || 'other') !== markerSystemFilter) return false;
+			if (q) {
+				const hay = `${m.display_label ?? ''} ${m.label ?? ''} ${m.reference_range ?? ''}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+	const biomarkersGroupedBySystem = $derived.by(() => {
+		const map: Record<string, any[]> = {};
+		for (const m of filteredBiomarkers) {
+			const sys = m.system || 'other';
+			(map[sys] ??= []).push(m);
+		}
+		return map;
+	});
+	function openSystemBiomarkers(sys: string) {
+		markerSystemFilter = sys;
+		markerFilter = 'all';
+		active = 'biomarkers';
+	}
+
 	function trendArrow(trend: string | null) {
 		return trend === 'rising' ? '↑' : trend === 'falling' ? '↓' : trend === 'stable' ? '→' : '';
 	}
@@ -458,35 +540,96 @@
 
 	<div class="tabbar">
 		<Tabs bind:active tabs={[
-			{ id: 'overview', label: 'Overview' },
-			{ id: 'record', label: 'Record' },
-			{ id: 'sessions', label: 'Sessions' }
+			{ id: 'overview', label: 'Clinical Snapshot' },
+			{ id: 'biomarkers', label: `Biomarkers & Trends (${latestMarkers.length})` },
+			{ id: 'record', label: `Documents & Notes (${entries.length})` },
+			{ id: 'sessions', label: `Consults & Reports (${data.sessions?.length ?? 0})` }
 		]} />
 	</div>
 
 	{#if active === 'overview'}
 		<div class="summary-grid">
-			<button type="button" class="summary-card" onclick={() => openRecordCategory('conditions')}>
-				<span class="sc-num">{groupedEntries.conditions?.length ?? 0}</span>
+			<button type="button" class="summary-card" class:warn={flaggedMarkers.length > 0} onclick={() => { markerFilter = 'flagged'; markerSystemFilter = 'all'; active = 'biomarkers'; }}>
+				<span class="sc-num">{flaggedMarkers.length}</span>
+				<span class="sc-label">Flagged Markers</span>
+			</button>
+			<button type="button" class="summary-card" onclick={() => { markerFilter = 'all'; markerSystemFilter = 'all'; active = 'biomarkers'; }}>
+				<span class="sc-num">{latestMarkers.length}</span>
+				<span class="sc-label">Tracked Biomarkers</span>
+			</button>
+			<button type="button" class="summary-card" onclick={() => openRecordCategory('condition')}>
+				<span class="sc-num">{groupedEntries.condition?.length ?? 0}</span>
 				<span class="sc-label">Conditions</span>
 			</button>
-			<button type="button" class="summary-card" onclick={() => openRecordCategory('meds')}>
-				<span class="sc-num">{groupedEntries.meds?.length ?? 0}</span>
-				<span class="sc-label">Medications</span>
+			<button type="button" class="summary-card" onclick={() => openRecordCategory('medication')}>
+				<span class="sc-num">{groupedEntries.medication?.length ?? 0}</span>
+				<span class="sc-label">Meds &amp; Supps</span>
 			</button>
-			<button type="button" class="summary-card" class:warn={flaggedMarkers.length > 0} onclick={() => openRecordCategory('lab')}>
-				<span class="sc-num">{flaggedMarkers.length}</span>
-				<span class="sc-label">Flagged Labs</span>
-			</button>
-			<button type="button" class="summary-card" onclick={() => openRecordCategory('documents')}>
+			<button type="button" class="summary-card" onclick={() => openRecordCategory('all')}>
 				<span class="sc-num">{files.length}</span>
 				<span class="sc-label">Documents</span>
 			</button>
 			<button type="button" class="summary-card" onclick={() => (active = 'sessions')}>
 				<span class="sc-num">{data.sessions?.length ?? 0}</span>
-				<span class="sc-label">Sessions</span>
+				<span class="sc-label">Consults</span>
 			</button>
 		</div>
+
+		<div class="snapshot-grid">
+			<div class="snapshot-col">
+				<div class="rail-section card-section">
+					<div class="section-head">
+						<h2>Functional Systems Matrix</h2>
+						<button type="button" class="tfb-link" onclick={() => { markerFilter = 'all'; markerSystemFilter = 'all'; active = 'biomarkers'; }}>All markers →</button>
+					</div>
+					{#if !systemsSummary.length}
+						<p class="hint">No structured biomarkers extracted yet — upload a lab PDF or add a lab entry to populate system-level tracking.</p>
+					{:else}
+						<div class="systems-grid">
+							{#each systemsSummary as sys (sys.key)}
+								<button type="button" class="sys-card" class:sys-warn={sys.flagged.length > 0} onclick={() => openSystemBiomarkers(sys.key)}>
+									<div class="sys-top">
+										<span class="sys-name">{sys.label}</span>
+										{#if sys.flagged.length}
+											<Chip tone="warn">{sys.flagged.length} flagged</Chip>
+										{:else}
+											<Chip tone="ok">Optimal / In range</Chip>
+										{/if}
+									</div>
+									<div class="sys-markers">
+										{#each (sys.flagged.length ? sys.flagged : sys.items).slice(0, 3) as m (m.id)}
+											<span class="sys-m-row">
+												<span>{m.display_label}</span>
+												<strong>{m.value ?? '—'} {m.unit ?? ''}</strong>
+											</span>
+										{/each}
+									</div>
+									<span class="sys-foot">{sys.total} tracked · View panel →</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				{#if groupedEntries.condition?.length || groupedEntries.medication?.length}
+					<div class="rail-section card-section">
+						<div class="section-head">
+							<h2>Active Conditions, Meds &amp; Supplements</h2>
+							<button type="button" class="tfb-link" onclick={() => openRecordCategory('condition')}>Edit in Record →</button>
+						</div>
+						<div class="care-pills">
+							{#each groupedEntries.condition ?? [] as c (c.id)}
+								<span class="care-pill care-cond">Condition: {entryText(c.content)}</span>
+							{/each}
+							{#each groupedEntries.medication ?? [] as m (m.id)}
+								<span class="care-pill care-med">Rx/Supp: {m.file?.original_name ?? entryText(m.content)}</span>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
+
+			<div class="snapshot-col">
 
 		<div class="rail-section card-section">
 			<div class="section-head">
@@ -599,6 +742,92 @@
 		{:else}
 			<p class="hint">No intake response yet — send a link above to get started.</p>
 		{/if}
+			</div>
+		</div>
+
+	{:else if active === 'biomarkers'}
+		<div class="record-toolbar">
+			<div class="filter-pills">
+				<button type="button" class:on={markerFilter === 'all'} onclick={() => (markerFilter = 'all')}>
+					All ({latestMarkers.length})
+				</button>
+				<button type="button" class:on={markerFilter === 'flagged'} onclick={() => (markerFilter = 'flagged')}>
+					Flagged ({flaggedMarkers.length})
+				</button>
+				<button type="button" class:on={markerFilter === 'in_range'} onclick={() => (markerFilter = 'in_range')}>
+					In Range
+				</button>
+				{#if markerSystemFilter !== 'all'}
+					<button type="button" class="on" onclick={() => (markerSystemFilter = 'all')}>
+						{SYSTEM_LABELS[markerSystemFilter] ?? markerSystemFilter} ×
+					</button>
+				{/if}
+			</div>
+			<div class="record-actions">
+				<input type="search" class="record-search" bind:value={markerQuery} placeholder="Search biomarker…" aria-label="Search biomarkers" />
+				<a class="consult-cta" href="/practitioner/consult?client={data.client.id}">Analyze in Consult →</a>
+			</div>
+		</div>
+
+		{#if !latestMarkers.length}
+			<div class="rail-section card-section">
+				<p class="hint">No biomarkers extracted yet. Upload a lab PDF in Documents &amp; Notes or add a lab entry to track longitudinal trends.</p>
+			</div>
+		{:else if !filteredBiomarkers.length}
+			<div class="rail-section card-section">
+				<p class="hint">No biomarkers match the current filter.</p>
+			</div>
+		{:else}
+			<div class="bio-systems">
+				{#each SYSTEM_ORDER as sys}
+					{#if biomarkersGroupedBySystem[sys]?.length}
+						<div class="rail-section card-section">
+							<div class="section-head">
+								<h2>{SYSTEM_LABELS[sys]} ({biomarkersGroupedBySystem[sys].length})</h2>
+							</div>
+							<div class="bio-table-wrap">
+								<table class="bio-table">
+									<thead>
+										<tr>
+											<th>Marker</th>
+											<th>Latest Value</th>
+											<th>Previous &amp; Trend</th>
+											<th>Functional / Ref Range</th>
+											<th>Status</th>
+											<th>Updated</th>
+										</tr>
+									</thead>
+									<tbody>
+										{#each biomarkersGroupedBySystem[sys] as m (m.id)}
+											{@const key = (m.label || m.display_label || '').toLowerCase().trim()}
+											{@const prev = previousByLabel.get(key)}
+											<tr>
+												<td class="bio-name">{m.display_label}</td>
+												<td class="bio-val"><strong>{m.value ?? '—'}</strong> {m.unit ?? ''}</td>
+												<td class="bio-prev">
+													{#if prev}
+														<span>{prev.value ?? '—'} {prev.unit ?? ''}</span>
+													{:else}
+														<span class="hint">—</span>
+													{/if}
+													{#if m.trend}
+														<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>
+													{/if}
+												</td>
+												<td class="bio-ref">{m.reference_range || '—'}</td>
+												<td><Chip tone={markerTone(m.flag)}>{m.flag ?? 'unknown'}</Chip></td>
+												<td class="hint">{(m.valid_from || m.created_at || '').slice(0, 10)}</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						</div>
+					{/if}
+				{/each}
+			</div>
+		{/if}
+
 	{:else if active === 'record'}
 		<div class="record-toolbar">
 			<div class="filter-pills">
@@ -932,6 +1161,44 @@
 	}
 	.tfb-name { font-weight: 700; }
 	.tfb-ref { color: var(--muted); }
+
+	.snapshot-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: var(--space-4); align-items: start; }
+	.snapshot-col { display: grid; gap: var(--space-4); min-width: 0; }
+	@media (max-width: 960px) {
+		.snapshot-grid { grid-template-columns: 1fr; }
+	}
+	.systems-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .65rem; }
+	.sys-card {
+		display: grid; gap: .45rem; text-align: left; padding: .75rem .85rem;
+		border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2);
+		cursor: pointer; color: inherit; transition: border-color .12s, background .12s;
+	}
+	.sys-card:hover { border-color: var(--accent-ink); background: var(--panel); }
+	.sys-card.sys-warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+	.sys-top { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
+	.sys-name { font-size: var(--text-xs); font-weight: 750; color: var(--ink); }
+	.sys-markers { display: grid; gap: .2rem; font-size: var(--text-xs); color: var(--ink-2); }
+	.sys-m-row { display: flex; justify-content: space-between; gap: .5rem; }
+	.sys-foot { font-size: .7rem; font-weight: 650; color: var(--accent-ink); }
+	.care-pills { display: flex; flex-wrap: wrap; gap: .4rem; }
+	.care-pill {
+		font-size: var(--text-xs); padding: .28rem .65rem; border-radius: 999px;
+		border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
+	}
+	.care-cond { border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
+	.care-med { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+
+	.bio-systems { display: grid; gap: var(--space-4); }
+	.bio-table-wrap { overflow-x: auto; }
+	.bio-table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
+	.bio-table th, .bio-table td {
+		padding: .5rem .65rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle;
+	}
+	.bio-table th { font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-size: .68rem; }
+	.bio-name { font-weight: 650; color: var(--ink); }
+	.bio-val { font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.bio-prev { display: flex; align-items: center; gap: .4rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.bio-ref { color: var(--muted); }
 
 	.record-columns { display: grid; grid-template-columns: 1fr; gap: var(--space-4); align-items: start; }
 	.record-columns.two-col { grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); }

@@ -403,6 +403,16 @@ def list_clients(practitioner_id: str) -> list[dict]:
                        AS last_session_at,
                    (SELECT count(*) FROM record_entries e WHERE e.client_id = c.id)
                        AS entries,
+                   (SELECT count(*) FROM uploaded_files uf WHERE uf.client_id = c.id)
+                       AS files_count,
+                   (SELECT count(*) FROM client_clinical_state cs
+                    WHERE cs.client_id = c.id AND cs.valid_to IS NULL
+                      AND cs.flag IN ('high', 'low'))
+                       AS flagged_count,
+                   (SELECT count(*) FROM documents d
+                    JOIN sessions s ON s.id = d.session_id
+                    WHERE s.client_id = c.id AND d.kind = 'client_report' AND d.status = 'draft')
+                       AS draft_report_count,
                    EXISTS (
                        SELECT 1 FROM questionnaire_responses qr
                        WHERE qr.client_id = c.id AND qr.viewed_at IS NULL
@@ -1179,12 +1189,28 @@ def save_document_insights(practitioner_id: str, file_id: str, *, doc_type: str,
     """Written by app/reasoning/document_insights.py's classify_document, in
     the background, well after the file itself was already saved — see
     that module's docstring for the full best-effort contract."""
+    reroute_kind = {
+        "prescription": "medication",
+        "clinical_note": "document",
+        "imaging_report": "document",
+        "intake_form": "document",
+        "insurance": "document",
+        "referral": "document",
+        "other": "document",
+    }.get(doc_type)
     with vault_connection(practitioner_id) as conn:
         conn.execute(
             "UPDATE uploaded_files SET ai_doc_type = %s, ai_summary = %s, "
             "ai_highlights_json = %s, ai_classified_at = %s WHERE id = %s",
             (doc_type, summary, json.dumps(highlights), _now(), file_id),
         )
+        if reroute_kind:
+            conn.execute(
+                "UPDATE record_entries SET kind = %s "
+                "WHERE id = (SELECT record_entry_id FROM uploaded_files WHERE id = %s) "
+                "AND kind = 'lab'",
+                (reroute_kind, file_id),
+            )
 
 
 def get_client_record(practitioner_id: str, client_id: str) -> dict:
@@ -1211,6 +1237,12 @@ def get_client_record(practitioner_id: str, client_id: str) -> dict:
             "WHERE client_id = %s AND valid_to IS NULL ORDER BY display_label",
             (client_id,),
         ).fetchall()
+        marker_history = conn.execute(
+            f"SELECT {_CLINICAL_STATE_COLUMNS} FROM client_clinical_state "
+            "WHERE client_id = %s ORDER BY valid_from DESC",
+            (client_id,),
+        ).fetchall()
+    from .reasoning.clinical_state import infer_marker_system
     files_by_entry_id = {f["record_entry_id"]: dict(f) for f in files}
     out_entries = []
     for e in entries:
@@ -1219,8 +1251,13 @@ def get_client_record(practitioner_id: str, client_id: str) -> dict:
         if file_meta:
             file_meta["ai_highlights"] = json.loads(file_meta.pop("ai_highlights_json") or "[]")
             row["file"] = file_meta
+            # Reconcile legacy uploads that landed as 'lab' before AI classified them
+            if row.get("kind") == "lab" and file_meta.get("ai_doc_type") and file_meta["ai_doc_type"] != "lab_result":
+                row["kind"] = "medication" if file_meta["ai_doc_type"] == "prescription" else "document"
         out_entries.append(row)
-    return {"entries": out_entries, "clinical_state": [dict(r) for r in clinical_state]}
+    out_state = [{**dict(r), "system": infer_marker_system(r["display_label"] or r["label"])} for r in clinical_state]
+    out_history = [{**dict(r), "system": infer_marker_system(r["display_label"] or r["label"])} for r in marker_history]
+    return {"entries": out_entries, "clinical_state": out_state, "marker_history": out_history}
 
 
 def _vec_literal(embedding: list[float]) -> str:

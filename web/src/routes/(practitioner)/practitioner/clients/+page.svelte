@@ -21,10 +21,17 @@
 	// specs/v4.1/03 H5 — arriving from "Add as client" on the Contacts page
 	// (?prefill_name=&prefill_email=) opens this dialog pre-filled instead
 	// of requiring the name/email to be retyped.
-	let onlyUnviewedIntake = $state(false);
-	const displayedClients = $derived(
-		onlyUnviewedIntake ? (data.clients ?? []).filter((c: any) => c.has_unviewed_intake) : (data.clients ?? [])
-	);
+	let triageFilter = $state<'all' | 'flagged' | 'intake' | 'drafts'>('all');
+	const allClients = $derived(data.clients ?? []);
+	const flaggedTotal = $derived(allClients.filter((c: any) => (c.flagged_count ?? 0) > 0).length);
+	const intakeTotal = $derived(allClients.filter((c: any) => c.has_unviewed_intake).length);
+	const draftTotal = $derived(allClients.filter((c: any) => (c.draft_report_count ?? 0) > 0).length);
+	const displayedClients = $derived.by(() => {
+		if (triageFilter === 'flagged') return allClients.filter((c: any) => (c.flagged_count ?? 0) > 0);
+		if (triageFilter === 'intake') return allClients.filter((c: any) => c.has_unviewed_intake);
+		if (triageFilter === 'drafts') return allClients.filter((c: any) => (c.draft_report_count ?? 0) > 0);
+		return allClients;
+	});
 
 	onMount(() => {
 		const prefillName = page.url.searchParams.get('prefill_name');
@@ -32,7 +39,9 @@
 		const openNew = page.url.searchParams.get('new');
 		const filterParam = page.url.searchParams.get('filter');
 		if (filterParam === 'intake') {
-			onlyUnviewedIntake = true;
+			triageFilter = 'intake';
+		} else if (filterParam === 'flagged') {
+			triageFilter = 'flagged';
 		}
 		if (openNew === '1' || prefillName || prefillEmail) {
 			name = prefillName ?? '';
@@ -89,23 +98,48 @@
 
 <div class="pane-row"><div class="detail-pane"><div class="detail-head"><div class="head-title"><span class="head-ico"><Icon name="users" size={16} /></span><h1>Clients</h1></div><div class="head-actions">{@render actions()}</div></div>
 	{#snippet actions()}
-		{#if onlyUnviewedIntake}
-			<Button variant="outlined" onclick={() => (onlyUnviewedIntake = false)}>Showing unviewed intake · Show all</Button>
-		{/if}
 		<Button variant="filled" onclick={() => (open = true)}><Icon name="plus" size={15} />Add client</Button>
 	{/snippet}
+	<div class="triage-bar">
+		<button type="button" class:on={triageFilter === 'all'} onclick={() => (triageFilter = 'all')}>All ({allClients.length})</button>
+		<button type="button" class:on={triageFilter === 'flagged'} class:warn={flaggedTotal > 0} onclick={() => (triageFilter = 'flagged')}>Flagged Labs ({flaggedTotal})</button>
+		<button type="button" class:on={triageFilter === 'intake'} onclick={() => (triageFilter = 'intake')}>New Intake ({intakeTotal})</button>
+		<button type="button" class:on={triageFilter === 'drafts'} onclick={() => (triageFilter = 'drafts')}>Draft Reports ({draftTotal})</button>
+	</div>
 	<DataTable
-		columns={[{ key: 'name', label: 'Name', sortable: true }, { key: 'email', label: 'Email', sortable: true }, { key: 'country', label: 'Country' }, { key: 'last_session_at', label: 'Last session', sortable: true }, { key: 'actions', label: '' }]}
+		columns={[
+			{ key: 'name', label: 'Client', sortable: true },
+			{ key: 'flagged_count', label: 'Flagged', sortable: true },
+			{ key: 'files_count', label: 'Clinical Status' },
+			{ key: 'last_session_at', label: 'Last Consult', sortable: true },
+			{ key: 'actions', label: '' }
+		]}
 		rows={displayedClients}
-		empty={onlyUnviewedIntake ? 'No clients with unviewed intake.' : 'No clients yet — add your first one.'}
+		empty={triageFilter === 'all' ? 'No clients yet — add your first one.' : 'No clients match this triage filter.'}
 	>
 		{#snippet row(c)}
 			<td>
-				<a href="/practitioner/clients/{c.id}">{c.name}</a>
-				{#if c.has_unviewed_intake}<sup class="new-badge" title="New intake response">●</sup>{/if}
+				<div class="client-cell">
+					<a class="client-name" href="/practitioner/clients/{c.id}">{c.name}</a>
+					{#if c.has_unviewed_intake}<span class="triage-pill triage-intake">New intake</span>{/if}
+					<div class="client-sub">{c.email}{#if c.country} · {c.country}{/if}</div>
+				</div>
 			</td>
-			<td>{c.email}</td>
-			<td>{c.country ?? ''}</td>
+			<td>
+				{#if Number(c.flagged_count ?? 0) > 0}
+					<a class="triage-pill triage-flag" href="/practitioner/clients/{c.id}">{c.flagged_count} flagged</a>
+				{:else}
+					<span class="triage-muted">0</span>
+				{/if}
+			</td>
+			<td>
+				<div class="status-pills">
+					{#if Number(c.draft_report_count ?? 0) > 0}
+						<span class="triage-pill triage-draft">{c.draft_report_count} draft report</span>
+					{/if}
+					<span class="triage-muted">{c.files_count ?? 0} files · {c.sessions ?? 0} consults</span>
+				</div>
+			</td>
 			<td>{(c.last_session_at as string | null)?.slice(0, 10) ?? 'Never'}</td>
 			<td class="row-actions">
 				<Button variant="outlined" href="/practitioner/consult?client={c.id}"><Icon name="message" size={14} />Consult</Button>
@@ -138,6 +172,25 @@
 </Dialog>
 
 <style>
-	.new-badge { color: var(--danger); font-size: .6rem; margin-left: .3rem; }
-	.row-actions { display: flex; align-items: center; gap: .35rem; justify-content: flex-end; }
+	.triage-bar { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: var(--space-4); }
+	.triage-bar button {
+		border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+		border-radius: 999px; padding: .35rem .8rem; font: inherit; font-size: var(--text-xs);
+		font-weight: 600; cursor: pointer;
+	}
+	.triage-bar button.on { background: var(--accent-soft); color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+	.triage-bar button.warn:not(.on) { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, var(--line)); }
+	.client-cell { display: grid; gap: .15rem; }
+	.client-name { font-weight: 650; }
+	.client-sub { font-size: var(--text-xs); color: var(--muted); }
+	.status-pills { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+	.triage-pill {
+		display: inline-flex; align-items: center; padding: .15rem .5rem; border-radius: 999px;
+		font-size: .72rem; font-weight: 650; text-decoration: none; white-space: nowrap;
+	}
+	.triage-flag { background: var(--danger-soft); color: var(--danger); }
+	.triage-intake { background: var(--accent-soft); color: var(--accent-ink); margin-left: .35rem; }
+	.triage-draft { background: color-mix(in srgb, var(--warn) 18%, var(--panel)); color: var(--warn); }
+	.triage-muted { font-size: var(--text-xs); color: var(--muted); }
+	.row-actions { display: flex; align-items: center; gap: .35rem; justify-content: flex-end; white-space: nowrap; }
 </style>

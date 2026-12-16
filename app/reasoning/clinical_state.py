@@ -167,3 +167,57 @@ def update_lab_state(practitioner_id: str, client_id: str, entry: dict) -> None:
         except Exception:
             _log.exception("clinical-state upsert failed for marker %r (entry %s)",
                            m.get("label"), entry.get("id"))
+
+
+_SYSTEM_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("iron_cbc", (
+        "ferritin", "iron", "transferrin", "tibc", "tsat", "saturacia", "hemoglobin", "hgb",
+        "hematocrit", "hct", "rbc", "wbc", "mcv", "mch", "mchc", "rdw", "platelet", "plt",
+        "reticulocyte", "erythrocyte", "leukocyte", "neutrophil", "lymphocyte", "monocyte",
+        "eosinophil", "basophil",
+    )),
+    ("thyroid", (
+        "tsh", "t3", "t4", "thyroid", "thyroglobulin", "tpo", "trab", "reverse t3", "rt3",
+        "ft3", "ft4", "free t3", "free t4",
+    )),
+    ("hormones", (
+        "estradiol", "estrogen", "estriol", "estrone", "e1", "e2", "e3", "16-oh", "2-oh",
+        "4-oh", "2-methoxy", "progesterone", "pregnanediol", "testosterone", "dht", "dhea",
+        "shbg", "lh", "fsh", "prolactin", "androgen", "etiocholanolone", "androsterone",
+        "comt", "amh",
+    )),
+    ("hpa", (
+        "cortisol", "cortisone", "melatonin", "acth", "car ", "adrenal", "epinephrine",
+        "norepinephrine", "dopamine", "hva", "vma",
+    )),
+    ("gut", (
+        "zonulin", "calprotectin", "iga", "siga", "beta-glucuronidase", "elastase",
+        "steatocrit", "akkermansia", "faecalibacterium", "lactobacillus", "bifidobacterium",
+        "candida", "h. pylori", "helicobacter", "giardia", "parasite", "short chain", "butyrate",
+        "firmicutes", "bacteroidetes",
+    )),
+    ("nutrients", (
+        "vitamin", "vit d", "25-oh", "b12", "folate", "folic", "homocysteine", "mma",
+        "methylmalonic", "zinc", "copper", "magnesium", "selenium", "iodine", "omega",
+        "coq10", "glutathione", "calcium",
+    )),
+    ("metabolic", (
+        "glucose", "insulin", "hba1c", "homa", "cholesterol", "hdl", "ldl", "triglyceride",
+        "apob", "lp(a)", "uric acid", "alt", "ast", "ggt", "alkaline phosphatase", "alp",
+        "bilirubin", "albumin", "creatinine", "egfr", "bun", "urea", "sodium", "potassium",
+        "chloride", "bicarbonate",
+    )),
+    ("inflammation", (
+        "crp", "hs-crp", "esr", "il-6", "tnf", "ana", "rf", "ccp", "histamine", "tryptase",
+        "ige", "igg", "fibrinogen",
+    )),
+)
+
+
+def infer_marker_system(label: str) -> str:
+    """Deterministic Functional Medicine system bucket for a biomarker label."""
+    low = f" {(label or '').lower()} "
+    for system, keywords in _SYSTEM_KEYWORDS:
+        if any(kw in low for kw in keywords):
+            return system
+    return "other"
