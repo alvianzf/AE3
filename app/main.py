@@ -3617,7 +3617,7 @@ def _dedupe_searched_documents(accumulated: list[dict], cited_k: set[int]) -> di
 def _effective_source_weights(practitioner_id: str) -> dict[str, int]:
     """Combine practitioner per-source weights, CITES-inherited parent weights,
     and bounded continual-learning adjustments from retrieval_trajectories."""
-    weights = _effective_source_weights(practitioner_id)
+    weights = vault.get_source_weights(practitioner_id)
     boosts = core_store.get_trajectory_source_boosts()
     if boosts:
         for did, delta in boosts.items():
