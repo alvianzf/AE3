@@ -293,7 +293,18 @@
 		}
 		return map;
 	});
-	const flaggedMarkers = $derived(clinicalState.filter((m: any) => m.flag === 'high' || m.flag === 'low'));
+	const flaggedMarkers = $derived.by(() => {
+		// Deduplicate by normalized marker label so newer results overwrite older ones
+		const byLabel = new Map<string, any>();
+		for (const m of clinicalState) {
+			const key = (m.label || m.display_label || '').toLowerCase().trim();
+			const prev = byLabel.get(key);
+			if (!prev || (m.valid_from || m.created_at || '') >= (prev.valid_from || prev.created_at || '')) {
+				byLabel.set(key, m);
+			}
+		}
+		return Array.from(byLabel.values()).filter((m: any) => m.flag === 'high' || m.flag === 'low');
+	});
 	const allHighlights = $derived.by(() => {
 		const list: Array<{ text: string; severity: string; source: string; entryId: string }> = [];
 		for (const e of entries) {
@@ -304,6 +315,7 @@
 		}
 		return list.sort((a, b) => (a.severity === 'flag' ? -1 : 1) - (b.severity === 'flag' ? -1 : 1));
 	});
+	const flaggedHighlights = $derived(allHighlights.filter((h) => h.severity === 'flag'));
 	function previewExcerpt(raw: string): string {
 		const cleaned = raw
 			.replace(/^([^\n:]+?\.(?:pdf|png|jpg|jpeg|txt|csv))\s*\(([^)]+)\):\s*/is, '')
@@ -412,6 +424,37 @@
 			<Button onclick={status.action}>{status.cta}</Button>
 		{/if}
 	</div>
+
+	{#if flaggedMarkers.length || flaggedHighlights.length}
+		<div class="top-flagged-bar">
+			<div class="tfb-head">
+				<span class="tfb-title">Flagged recent results</span>
+				<div class="tfb-links">
+					<button type="button" class="tfb-link" onclick={() => openRecordCategory('lab')}>View in Record</button>
+					<a class="tfb-link" href="/practitioner/consult?client={data.client.id}">Consult →</a>
+				</div>
+			</div>
+			<div class="tfb-chips">
+				{#each flaggedMarkers as m (m.id)}
+					<div class="tfb-pill tfb-pill-{m.flag}">
+						<span class="tfb-name">{m.display_label}</span>
+						<strong>{m.value ?? '—'} {m.unit ?? ''}</strong>
+						{#if m.reference_range}<span class="tfb-ref">({m.reference_range})</span>{/if}
+						<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
+						{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)}</span>{/if}
+					</div>
+				{/each}
+				{#if !flaggedMarkers.length}
+					{#each flaggedHighlights.slice(0, 3) as h}
+						<div class="tfb-pill tfb-pill-high">
+							<span class="tfb-name">{h.source}:</span>
+							<span>{h.text}</span>
+						</div>
+					{/each}
+				{/if}
+			</div>
+		</div>
+	{/if}
 
 	<div class="tabbar">
 		<Tabs bind:active tabs={[
@@ -866,6 +909,29 @@
 		white-space: nowrap;
 	}
 	.consult-cta:hover { opacity: .92; }
+
+	.top-flagged-bar {
+		padding: .75rem 1rem; margin-bottom: var(--space-3);
+		border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+		border-radius: var(--r-lg); background: color-mix(in srgb, var(--danger-soft) 35%, var(--panel));
+		display: grid; gap: .5rem;
+	}
+	.tfb-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+	.tfb-title { font-size: var(--text-xs); font-weight: 750; text-transform: uppercase; letter-spacing: .05em; color: var(--danger); }
+	.tfb-links { display: flex; align-items: center; gap: .75rem; }
+	.tfb-link {
+		background: none; border: none; padding: 0; font: inherit; font-size: var(--text-xs);
+		font-weight: 650; color: var(--accent-ink); text-decoration: none; cursor: pointer;
+	}
+	.tfb-link:hover { text-decoration: underline; }
+	.tfb-chips { display: flex; flex-wrap: wrap; gap: .45rem; }
+	.tfb-pill {
+		display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap;
+		padding: .3rem .65rem; border-radius: var(--r); background: var(--panel);
+		border: 1px solid var(--line); font-size: var(--text-xs); color: var(--ink);
+	}
+	.tfb-name { font-weight: 700; }
+	.tfb-ref { color: var(--muted); }
 
 	.record-columns { display: grid; grid-template-columns: 1fr; gap: var(--space-4); align-items: start; }
 	.record-columns.two-col { grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); }
