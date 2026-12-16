@@ -578,46 +578,6 @@
 			</div>
 		</div>
 
-		{#if (flaggedMarkers.length || allHighlights.length) && !recordQuery.trim()}
-			<div class="attention-panel">
-				<div class="attention-head">
-					<div>
-						<span class="attention-eyebrow">Clinical Attention</span>
-						<h2>Flagged markers &amp; key findings</h2>
-					</div>
-					<a class="attention-action" href="/practitioner/consult?client={data.client.id}">Review in Consult →</a>
-				</div>
-				{#if flaggedMarkers.length}
-					<div class="marker-grid">
-						{#each flaggedMarkers as m (m.id)}
-							<div class="marker-card marker-card-{m.flag}">
-								<div class="mc-top">
-									<span class="mc-name">{m.display_label}</span>
-									<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
-								</div>
-								<div class="mc-val">{m.value ?? '—'} <span class="mc-unit">{m.unit ?? ''}</span></div>
-								<div class="mc-meta">
-									{#if m.reference_range}<span>Ref: {m.reference_range}</span>{/if}
-									{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
-								</div>
-							</div>
-						{/each}
-					</div>
-				{/if}
-				{#if allHighlights.length}
-					<ul class="attention-highlights">
-						{#each allHighlights.slice(0, 6) as h}
-							<li class="ah-item ah-{h.severity}">
-								<span class="ah-badge">{h.severity === 'flag' ? 'Action' : 'Note'}</span>
-								<span class="ah-text">{h.text}</span>
-								<span class="ah-src">{h.source}</span>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</div>
-		{/if}
-
 		{#if showAddForm}
 			<div class="rail-section card-section">
 				<form class="entry-form" onsubmit={addEntry}>
@@ -642,68 +602,113 @@
 			</div>
 		{/if}
 
-		{#if !entries.length}
-			<p class="hint">Nothing recorded yet — conditions, medications, labs, and documents added here shape what the consult pipeline considers when answering.</p>
-		{:else}
-			{#each visibleCategories as cat}
-				{#if groupedEntries[cat]?.length}
-					<div class="rail-section category-section">
-						<h2>{CATEGORY_LABELS[cat]} ({groupedEntries[cat].length})</h2>
-						<ul class="list entries">
-							{#each groupedEntries[cat] as e (e.id)}
-								{@const rawBody = e.file?.ai_summary || entryText(e.content)}
-								{@const isLong = rawBody.length > 220}
-								{@const expanded = !!expandedEntries[e.id]}
-								<li class="entry">
-									<div class="er">
-										<div class="er-main">
-											{#if e.file}
-												<a href={fileUrl(e.file.id)} target="_blank" rel="noopener" class="entry-file-link">{e.file.original_name}</a>
-												{#if e.file.ai_doc_type}
-													<Chip tone="accent">{DOC_TYPE_LABELS[e.file.ai_doc_type] ?? e.file.ai_doc_type}</Chip>
-												{:else}
-													<Chip tone="neutral">Processing…</Chip>
-												{/if}
-											{:else}
-												<Chip tone="neutral">{KIND_LABELS[e.kind] ?? e.kind}</Chip>
-											{/if}
-											{#if isClientReported(e.content)}<Chip tone="accent">Client-reported</Chip>{/if}
-											<span class="hint">{e.created_at?.slice(0, 10)}</span>
-										</div>
-										<div class="er-actions">
-											<a class="entry-consult-link" href="/practitioner/consult?client={data.client.id}">Ask AI →</a>
-											<button type="button" class="remove" onclick={() => removeEntry(e.id)} disabled={deletingEntry === e.id} title="Remove">×</button>
-										</div>
+		{@const hasAttention = Boolean((flaggedMarkers.length || allHighlights.length) && !recordQuery.trim())}
+		<div class="record-columns" class:two-col={hasAttention}>
+			{#if hasAttention}
+				<aside class="attention-panel">
+					<div class="attention-head">
+						<div>
+							<span class="attention-eyebrow">Clinical Attention</span>
+							<h2>Flagged markers &amp; key findings</h2>
+						</div>
+						<a class="attention-action" href="/practitioner/consult?client={data.client.id}">Review in Consult →</a>
+					</div>
+					{#if flaggedMarkers.length}
+						<div class="marker-grid">
+							{#each flaggedMarkers as m (m.id)}
+								<div class="marker-card marker-card-{m.flag}">
+									<div class="mc-top">
+										<span class="mc-name">{m.display_label}</span>
+										<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
 									</div>
-									{#if e.file?.ai_highlights?.length}
-										<ul class="highlights">
-											{#each e.file.ai_highlights as h}
-												<li class="highlight highlight-{h.severity}">
-													<span class="hl-tag">{h.severity === 'flag' ? 'Flagged' : 'Takeaway'}</span>
-													<span>{h.text}</span>
-												</li>
-											{/each}
-										</ul>
-									{/if}
-									{#if isLong && !expanded}
-										<p class="entry-excerpt">{previewExcerpt(rawBody)}</p>
-									{:else}
-										<div class="record-md answer">
-											{@html renderAnswerHtml(formatClientRecordMarkdown(rawBody))}
-										</div>
-									{/if}
-									{#if isLong}
-										<button type="button" class="show-more-btn" onclick={() => toggleExpandEntry(e.id)}>
-											{expanded ? 'Collapse details' : 'View full details & lab values'}
-										</button>
-									{/if}
+									<div class="mc-val">{m.value ?? '—'} <span class="mc-unit">{m.unit ?? ''}</span></div>
+									<div class="mc-meta">
+										{#if m.reference_range}<span>Ref: {m.reference_range}</span>{/if}
+										{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+					{#if allHighlights.length}
+						<ul class="attention-highlights">
+							{#each allHighlights.slice(0, 6) as h}
+								<li class="ah-item ah-{h.severity}">
+									<span class="ah-badge">{h.severity === 'flag' ? 'Action' : 'Note'}</span>
+									<span class="ah-text">{h.text}</span>
+									<span class="ah-src">{h.source}</span>
 								</li>
 							{/each}
 						</ul>
-					</div>
+					{/if}
+				</aside>
+			{/if}
+
+			<div class="record-main">
+				{#if !entries.length}
+					<p class="hint">Nothing recorded yet — conditions, medications, labs, and documents added here shape what the consult pipeline considers when answering.</p>
+				{:else}
+					{#each visibleCategories as cat}
+						{#if groupedEntries[cat]?.length}
+							<div class="rail-section category-section">
+								<h2>{CATEGORY_LABELS[cat]} ({groupedEntries[cat].length})</h2>
+								<ul class="list entries">
+									{#each groupedEntries[cat] as e (e.id)}
+										{@const rawBody = e.file?.ai_summary || entryText(e.content)}
+										{@const isLong = rawBody.length > 220}
+										{@const expanded = !!expandedEntries[e.id]}
+										<li class="entry">
+											<div class="er">
+												<div class="er-main">
+													{#if e.file}
+														<a href={fileUrl(e.file.id)} target="_blank" rel="noopener" class="entry-file-link">{e.file.original_name}</a>
+														{#if e.file.ai_doc_type}
+															<Chip tone="accent">{DOC_TYPE_LABELS[e.file.ai_doc_type] ?? e.file.ai_doc_type}</Chip>
+														{:else}
+															<Chip tone="neutral">Processing…</Chip>
+														{/if}
+													{:else}
+														<Chip tone="neutral">{KIND_LABELS[e.kind] ?? e.kind}</Chip>
+													{/if}
+													{#if isClientReported(e.content)}<Chip tone="accent">Client-reported</Chip>{/if}
+													<span class="hint">{e.created_at?.slice(0, 10)}</span>
+												</div>
+												<div class="er-actions">
+													<a class="entry-consult-link" href="/practitioner/consult?client={data.client.id}">Ask AI →</a>
+													<button type="button" class="remove" onclick={() => removeEntry(e.id)} disabled={deletingEntry === e.id} title="Remove">×</button>
+												</div>
+											</div>
+											{#if e.file?.ai_highlights?.length}
+												<ul class="highlights">
+													{#each e.file.ai_highlights as h}
+														<li class="highlight highlight-{h.severity}">
+															<span class="hl-tag">{h.severity === 'flag' ? 'Flagged' : 'Takeaway'}</span>
+															<span>{h.text}</span>
+														</li>
+													{/each}
+												</ul>
+											{/if}
+											{#if isLong && !expanded}
+												<p class="entry-excerpt">{previewExcerpt(rawBody)}</p>
+											{:else}
+												<div class="record-md answer">
+													{@html renderAnswerHtml(formatClientRecordMarkdown(rawBody))}
+												</div>
+											{/if}
+											{#if isLong}
+												<button type="button" class="show-more-btn" onclick={() => toggleExpandEntry(e.id)}>
+													{expanded ? 'Collapse details' : 'View full details & lab values'}
+												</button>
+											{/if}
+										</li>
+									{/each}
+								</ul>
+							</div>
+						{/if}
+					{/each}
 				{/if}
-			{/each}
-		{/if}
+			</div>
+		</div>
 	{:else}
 		<div class="rail-section"><h2>Sessions</h2>
 			{#if !data.sessions?.length}
@@ -862,10 +867,20 @@
 	}
 	.consult-cta:hover { opacity: .92; }
 
+	.record-columns { display: grid; grid-template-columns: 1fr; gap: var(--space-4); align-items: start; }
+	.record-columns.two-col { grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); }
+	.record-main { min-width: 0; display: grid; gap: var(--space-4); }
+	@media (max-width: 960px) {
+		.record-columns.two-col { grid-template-columns: 1fr; }
+	}
 	.attention-panel {
+		position: sticky; top: var(--space-4);
 		padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
-		border-radius: var(--r-lg); background: var(--panel); margin-bottom: var(--space-4);
+		border-radius: var(--r-lg); background: var(--panel);
 		display: grid; gap: var(--space-3);
+	}
+	@media (max-width: 960px) {
+		.attention-panel { position: static; }
 	}
 	.attention-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 	.attention-head h2 { margin: .1rem 0 0; font-size: 1rem; }
@@ -887,15 +902,15 @@
 	.mc-meta { display: flex; align-items: center; justify-content: space-between; gap: .4rem; font-size: .72rem; color: var(--muted); }
 	.attention-highlights { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
 	.ah-item {
-		display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: .55rem;
-		padding: .45rem .7rem; border-radius: var(--r); background: var(--panel-2);
+		display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: .45rem; row-gap: .2rem;
+		padding: .45rem .65rem; border-radius: var(--r); background: var(--panel-2);
 		border-left: 3px solid var(--accent); font-size: var(--text-xs);
 	}
 	.ah-item.ah-flag { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger-soft) 55%, var(--panel-2)); }
 	.ah-badge { font-weight: 750; text-transform: uppercase; font-size: .68rem; color: var(--accent-ink); }
 	.ah-item.ah-flag .ah-badge { color: var(--danger); }
-	.ah-text { color: var(--ink); line-height: 1.45; }
-	.ah-src { color: var(--muted); font-size: .7rem; white-space: nowrap; }
+	.ah-text { grid-column: 1 / -1; color: var(--ink); line-height: 1.45; }
+	.ah-src { color: var(--muted); font-size: .7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 	.markers { margin-bottom: var(--space-3); }
 	.marker {
