@@ -28,7 +28,9 @@
 	onMount(() => askLibrary.loadHistory());
 
 	function submit(e: Event) {
-		askLibrary.ask(e);
+		e.preventDefault();
+		askLibrary.startFresh();
+		askLibrary.ask();
 	}
 </script>
 
