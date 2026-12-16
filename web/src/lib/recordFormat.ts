@@ -54,7 +54,10 @@ export function formatClientRecordMarkdown(raw: string): string {
 		const firstIdx = labMatches[0].index ?? 0;
 		let preamble = body.slice(0, firstIdx).trim();
 
-		// Clean common flat header markers in preamble
+		// Clean common flat header markers and demographic boilerplate in preamble
+		preamble = preamble
+			.replace(/\bSURNAME\b[\s\S]*?\bTELEPHONE\b\s*[+\d\s()-]{6,}/gi, '')
+			.trim();
 		for (const sec of KNOWN_SECTIONS) {
 			if (preamble.includes(sec)) {
 				preamble = preamble.replace(sec, `\n\n#### ${sec.replace(/:$/, '')}`);

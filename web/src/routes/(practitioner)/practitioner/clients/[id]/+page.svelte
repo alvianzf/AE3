@@ -278,16 +278,41 @@
 	let showAddForm = $state(false);
 	let showUploadZone = $state(false);
 	let expandedEntries = $state<Record<string, boolean>>({});
+	let recordQuery = $state('');
 
 	const groupedEntries = $derived.by(() => {
+		const q = recordQuery.trim().toLowerCase();
 		const map: Record<string, any[]> = {};
 		for (const e of entries) {
+			if (q) {
+				const hay = `${e.file?.original_name ?? ''} ${e.file?.ai_summary ?? ''} ${e.content ?? ''} ${(e.file?.ai_highlights ?? []).map((h: any) => h.text).join(' ')}`.toLowerCase();
+				if (!hay.includes(q)) continue;
+			}
 			const cat = KIND_TO_CATEGORY[e.kind] ?? 'documents';
 			(map[cat] ??= []).push(e);
 		}
 		return map;
 	});
 	const flaggedMarkers = $derived(clinicalState.filter((m: any) => m.flag === 'high' || m.flag === 'low'));
+	const allHighlights = $derived.by(() => {
+		const list: Array<{ text: string; severity: string; source: string; entryId: string }> = [];
+		for (const e of entries) {
+			const src = e.file?.original_name ?? (KIND_LABELS[e.kind] ?? e.kind);
+			for (const h of e.file?.ai_highlights ?? []) {
+				if (h?.text) list.push({ text: h.text, severity: h.severity ?? 'info', source: src, entryId: e.id });
+			}
+		}
+		return list.sort((a, b) => (a.severity === 'flag' ? -1 : 1) - (b.severity === 'flag' ? -1 : 1));
+	});
+	function previewExcerpt(raw: string): string {
+		const cleaned = raw
+			.replace(/^([^\n:]+?\.(?:pdf|png|jpg|jpeg|txt|csv))\s*\(([^)]+)\):\s*/is, '')
+			.replace(/\bSURNAME\b[\s\S]*?\bTELEPHONE\b\s*[+\d\s()-]{6,}/gi, '')
+			.replace(/\b(?:Test\s+name|Parameter|Analyte|Test)\s+Result\s+Unit\s+(?:Normal\s+Range|Ref(?:erence)?\s*Range)\b/gi, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		return cleaned.length > 220 ? cleaned.slice(0, 220).trimEnd() + '…' : cleaned;
+	}
 	const visibleCategories = $derived(
 		recordCategory === 'all' ? CATEGORY_ORDER : CATEGORY_ORDER.filter((c) => c === recordCategory)
 	);
@@ -546,10 +571,52 @@
 				{/each}
 			</div>
 			<div class="record-actions">
+				<input type="search" class="record-search" bind:value={recordQuery} placeholder="Filter markers, files, notes…" aria-label="Filter record entries" />
 				<Button variant="outlined" onclick={() => (showAddForm = !showAddForm)}>{showAddForm ? 'Hide form' : '+ Add entry'}</Button>
 				<Button variant="outlined" onclick={() => (showUploadZone = !showUploadZone)}>{showUploadZone ? 'Hide upload' : 'Upload file'}</Button>
+				<a class="consult-cta" href="/practitioner/consult?client={data.client.id}">Consult with AI →</a>
 			</div>
 		</div>
+
+		{#if (flaggedMarkers.length || allHighlights.length) && !recordQuery.trim()}
+			<div class="attention-panel">
+				<div class="attention-head">
+					<div>
+						<span class="attention-eyebrow">Clinical Attention</span>
+						<h2>Flagged markers &amp; key findings</h2>
+					</div>
+					<a class="attention-action" href="/practitioner/consult?client={data.client.id}">Review in Consult →</a>
+				</div>
+				{#if flaggedMarkers.length}
+					<div class="marker-grid">
+						{#each flaggedMarkers as m (m.id)}
+							<div class="marker-card marker-card-{m.flag}">
+								<div class="mc-top">
+									<span class="mc-name">{m.display_label}</span>
+									<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
+								</div>
+								<div class="mc-val">{m.value ?? '—'} <span class="mc-unit">{m.unit ?? ''}</span></div>
+								<div class="mc-meta">
+									{#if m.reference_range}<span>Ref: {m.reference_range}</span>{/if}
+									{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+				{#if allHighlights.length}
+					<ul class="attention-highlights">
+						{#each allHighlights.slice(0, 6) as h}
+							<li class="ah-item ah-{h.severity}">
+								<span class="ah-badge">{h.severity === 'flag' ? 'Action' : 'Note'}</span>
+								<span class="ah-text">{h.text}</span>
+								<span class="ah-src">{h.source}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+		{/if}
 
 		{#if showAddForm}
 			<div class="rail-section card-section">
@@ -582,56 +649,53 @@
 				{#if groupedEntries[cat]?.length}
 					<div class="rail-section category-section">
 						<h2>{CATEGORY_LABELS[cat]} ({groupedEntries[cat].length})</h2>
-						{#if cat === 'lab' && flaggedMarkers.length}
-							<div class="markers-panel">
-								<div class="markers-subhead">Flagged ({flaggedMarkers.length})</div>
-								<ul class="list markers">
-									{#each flaggedMarkers as m (m.id)}
-										<li class="marker">
-											<span class="marker-name">{m.display_label}</span>
-											<span class="marker-value">{m.value ?? '—'} {m.unit ?? ''}{#if m.reference_range} <span class="hint">({m.reference_range})</span>{/if}</span>
-											<Chip tone={markerTone(m.flag)}>{m.flag}</Chip>
-											{#if m.trend}<span class="trend trend-{m.trend}">{trendArrow(m.trend)} {m.trend}</span>{/if}
-										</li>
-									{/each}
-								</ul>
-							</div>
-						{/if}
 						<ul class="list entries">
 							{#each groupedEntries[cat] as e (e.id)}
 								{@const rawBody = e.file?.ai_summary || entryText(e.content)}
-								{@const isLong = rawBody.length > 280}
+								{@const isLong = rawBody.length > 220}
 								{@const expanded = !!expandedEntries[e.id]}
 								<li class="entry">
 									<div class="er">
-										{#if e.file}
-											<a href={fileUrl(e.file.id)} target="_blank" rel="noopener" class="entry-file-link">{e.file.original_name}</a>
-											{#if e.file.ai_doc_type}
-												<Chip tone="accent">{DOC_TYPE_LABELS[e.file.ai_doc_type] ?? e.file.ai_doc_type}</Chip>
+										<div class="er-main">
+											{#if e.file}
+												<a href={fileUrl(e.file.id)} target="_blank" rel="noopener" class="entry-file-link">{e.file.original_name}</a>
+												{#if e.file.ai_doc_type}
+													<Chip tone="accent">{DOC_TYPE_LABELS[e.file.ai_doc_type] ?? e.file.ai_doc_type}</Chip>
+												{:else}
+													<Chip tone="neutral">Processing…</Chip>
+												{/if}
 											{:else}
-												<Chip tone="neutral">Processing…</Chip>
+												<Chip tone="neutral">{KIND_LABELS[e.kind] ?? e.kind}</Chip>
 											{/if}
-										{:else}
-											<Chip tone="neutral">{KIND_LABELS[e.kind] ?? e.kind}</Chip>
-										{/if}
-										{#if isClientReported(e.content)}<Chip tone="accent">Client-reported</Chip>{/if}
-										<span class="hint">{e.created_at?.slice(0, 10)}</span>
-										<button type="button" class="remove" onclick={() => removeEntry(e.id)} disabled={deletingEntry === e.id} title="Remove">×</button>
+											{#if isClientReported(e.content)}<Chip tone="accent">Client-reported</Chip>{/if}
+											<span class="hint">{e.created_at?.slice(0, 10)}</span>
+										</div>
+										<div class="er-actions">
+											<a class="entry-consult-link" href="/practitioner/consult?client={data.client.id}">Ask AI →</a>
+											<button type="button" class="remove" onclick={() => removeEntry(e.id)} disabled={deletingEntry === e.id} title="Remove">×</button>
+										</div>
 									</div>
-									<div class="record-md answer" class:clamped={isLong && !expanded}>
-										{@html renderAnswerHtml(formatClientRecordMarkdown(isLong && !expanded ? rawBody.slice(0, 280) + '…' : rawBody))}
-									</div>
-									{#if isLong}
-										<button type="button" class="show-more-btn" onclick={() => toggleExpandEntry(e.id)}>
-											{expanded ? 'Show less' : 'Show more'}
-										</button>
-									{/if}
 									{#if e.file?.ai_highlights?.length}
 										<ul class="highlights">
 											{#each e.file.ai_highlights as h}
-												<li class="highlight highlight-{h.severity}">{h.text}</li>
+												<li class="highlight highlight-{h.severity}">
+													<span class="hl-tag">{h.severity === 'flag' ? 'Flagged' : 'Takeaway'}</span>
+													<span>{h.text}</span>
+												</li>
 											{/each}
 										</ul>
+									{/if}
+									{#if isLong && !expanded}
+										<p class="entry-excerpt">{previewExcerpt(rawBody)}</p>
+									{:else}
+										<div class="record-md answer">
+											{@html renderAnswerHtml(formatClientRecordMarkdown(rawBody))}
+										</div>
+									{/if}
+									{#if isLong}
+										<button type="button" class="show-more-btn" onclick={() => toggleExpandEntry(e.id)}>
+											{expanded ? 'Collapse details' : 'View full details & lab values'}
+										</button>
 									{/if}
 								</li>
 							{/each}
@@ -745,10 +809,22 @@
 	.summary { margin: 0; padding: var(--space-3); background: var(--panel-2); border-radius: var(--r); font-size: var(--text-sm); white-space: pre-wrap; }
 	.entry-form { display: grid; gap: var(--space-3); }
 	.entries { margin-top: var(--space-4); }
-	.entry { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--r); display: grid; gap: .3rem; }
-	.er { display: flex; align-items: center; gap: .5rem; }
+	.entry {
+		padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--r-lg);
+		background: var(--panel); display: grid; gap: .55rem;
+	}
+	.er { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
+	.er-main { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; min-width: 0; }
+	.er-actions { display: flex; align-items: center; gap: .5rem; flex-shrink: 0; }
+	.entry-consult-link {
+		font-size: var(--text-xs); font-weight: 650; color: var(--accent-ink);
+		text-decoration: none; padding: .2rem .55rem; border-radius: 999px;
+		background: var(--accent-soft);
+	}
+	.entry-consult-link:hover { text-decoration: underline; }
+	.entry-excerpt { margin: 0; font-size: var(--text-sm); color: var(--ink-2); line-height: 1.5; }
 	.remove {
-		margin-left: auto; border: none; background: none; color: var(--muted); cursor: pointer;
+		border: none; background: none; color: var(--muted); cursor: pointer;
 		font-size: 1.1rem; line-height: 1; padding: .1rem .3rem; border-radius: var(--r);
 	}
 	.remove:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
@@ -758,13 +834,68 @@
 	.category-section { padding-top: var(--space-3); border-top: 1px solid var(--line); }
 	.entry-file-link { font-weight: 650; }
 	.ai-summary { margin: 0; font-size: var(--text-sm); color: var(--ink-2); }
-	.highlights { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .3rem; }
+	.highlights { list-style: none; margin: .15rem 0; padding: 0; display: grid; gap: .35rem; }
 	.highlight {
-		font-size: var(--text-xs); padding: .3rem .6rem; border-radius: var(--r);
-		background: var(--panel-2); color: var(--ink-2);
+		display: flex; align-items: baseline; gap: .5rem;
+		font-size: var(--text-xs); line-height: 1.45; padding: .45rem .7rem; border-radius: var(--r);
+		border-left: 3px solid var(--line); background: var(--panel-2); color: var(--ink);
 	}
-	.highlight-flag { background: var(--danger-soft); color: var(--danger); font-weight: 600; }
-	.highlight-info { background: var(--panel-2); color: var(--ink-2); }
+	.highlight-flag {
+		border-left-color: var(--danger); background: color-mix(in srgb, var(--danger-soft) 70%, var(--panel));
+	}
+	.highlight-info { border-left-color: var(--accent); }
+	.hl-tag {
+		font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+		color: var(--muted); flex-shrink: 0;
+	}
+	.highlight-flag .hl-tag { color: var(--danger); }
+
+	.record-search {
+		border: 1px solid var(--line); border-radius: 999px; background: var(--panel);
+		color: var(--ink); padding: .35rem .8rem; font: inherit; font-size: var(--text-xs); min-width: 210px;
+	}
+	.consult-cta {
+		display: inline-flex; align-items: center; gap: .3rem;
+		background: var(--accent); color: #fff; text-decoration: none;
+		border-radius: 999px; padding: .4rem .9rem; font-size: var(--text-xs); font-weight: 650;
+		white-space: nowrap;
+	}
+	.consult-cta:hover { opacity: .92; }
+
+	.attention-panel {
+		padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
+		border-radius: var(--r-lg); background: var(--panel); margin-bottom: var(--space-4);
+		display: grid; gap: var(--space-3);
+	}
+	.attention-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+	.attention-head h2 { margin: .1rem 0 0; font-size: 1rem; }
+	.attention-eyebrow {
+		font-size: .7rem; font-weight: 750; text-transform: uppercase; letter-spacing: .06em; color: var(--warn);
+	}
+	.attention-action { font-size: var(--text-xs); font-weight: 700; color: var(--accent-ink); text-decoration: none; }
+	.attention-action:hover { text-decoration: underline; }
+	.marker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: .6rem; }
+	.marker-card {
+		padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--r);
+		background: var(--panel-2); display: grid; gap: .25rem;
+	}
+	.marker-card-high, .marker-card-low { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+	.mc-top { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
+	.mc-name { font-size: var(--text-xs); font-weight: 700; color: var(--ink); }
+	.mc-val { font-size: 1.05rem; font-weight: 750; font-variant-numeric: tabular-nums; color: var(--ink); }
+	.mc-unit { font-size: var(--text-xs); font-weight: 500; color: var(--muted); }
+	.mc-meta { display: flex; align-items: center; justify-content: space-between; gap: .4rem; font-size: .72rem; color: var(--muted); }
+	.attention-highlights { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+	.ah-item {
+		display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: .55rem;
+		padding: .45rem .7rem; border-radius: var(--r); background: var(--panel-2);
+		border-left: 3px solid var(--accent); font-size: var(--text-xs);
+	}
+	.ah-item.ah-flag { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger-soft) 55%, var(--panel-2)); }
+	.ah-badge { font-weight: 750; text-transform: uppercase; font-size: .68rem; color: var(--accent-ink); }
+	.ah-item.ah-flag .ah-badge { color: var(--danger); }
+	.ah-text { color: var(--ink); line-height: 1.45; }
+	.ah-src { color: var(--muted); font-size: .7rem; white-space: nowrap; }
 
 	.markers { margin-bottom: var(--space-3); }
 	.marker {
