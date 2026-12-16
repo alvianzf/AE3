@@ -41,6 +41,10 @@ export function formatClientRecordMarkdown(raw: string): string {
 		body = rest.trim();
 	}
 
+	// Strip noisy raw table header labels BEFORE matching lab rows so they
+	// don't get absorbed into the first test name (e.g. "name Result Unit Normal Range WBC").
+	body = body.replace(/\b(?:Test\s+name|Parameter|Analyte|Test)\s+Result\s+Unit\s+(?:Normal\s+Range|Ref(?:erence)?\s*Range)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+
 	// Detect flat lab-table rows: "<Test> <Value> <Unit> <Normal Range>"
 	const labMatches = Array.from(body.matchAll(LAB_ROW_RE));
 	if (labMatches.length >= 3) {
@@ -56,8 +60,6 @@ export function formatClientRecordMarkdown(raw: string): string {
 				preamble = preamble.replace(sec, `\n\n#### ${sec.replace(/:$/, '')}`);
 			}
 		}
-		// Strip noisy raw table header labels before the parsed rows
-		preamble = preamble.replace(/\bTest name\s+Result\s+Unit\s+Normal Range\b/gi, '').trim();
 		if (preamble) parts.push(preamble);
 
 		const tableLines = [
@@ -74,9 +76,16 @@ export function formatClientRecordMarkdown(raw: string): string {
 			tableLines.push(`| ${test} | **${val}** | ${unit} | ${range} |`);
 			lastEnd = idx + m[0].length;
 		}
+		let trailing = body.slice(lastEnd).trim();
+		// Handle a truncated final row at the end of a lab excerpt (e.g. "PLT 266.0")
+		const danglingRow = trailing.match(/^([A-Za-z][A-Za-z0-9\-\/().% ]{1,24}?)\s+([<>]?\d+(?:[.,]\d+)?)(?:\s+([A-Za-z0-9^/%*µμ.\-]+(?:\/[A-Za-z0-9^]+)?))?$/);
+		if (danglingRow) {
+			const [, dTest, dVal, dUnit] = danglingRow;
+			tableLines.push(`| ${dTest.trim()} | **${dVal.trim()}** | ${(dUnit ?? '—').trim()} | — |`);
+			trailing = '';
+		}
 		parts.push(tableLines.join('\n'));
 
-		const trailing = body.slice(lastEnd).trim();
 		if (trailing) {
 			parts.push(formatFlatProse(trailing));
 		}
