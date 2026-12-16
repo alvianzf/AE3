@@ -204,6 +204,17 @@
 		}
 		return map;
 	});
+	const sessionById = $derived.by(() => {
+		const map: Record<string, any> = {};
+		for (const s of data.sessions ?? []) map[s.id] = s;
+		return map;
+	});
+	const allReports = $derived.by(() => {
+		return [...(data.documents ?? [])].sort((a: any, b: any) =>
+			(b.updated_at || b.created_at || '').localeCompare(a.updated_at || a.created_at || '')
+		);
+	});
+	const finalizedReports = $derived(allReports.filter((d: any) => d.status === 'final'));
 
 	// The consult pipeline's patient context (app/patient/context.py) has
 	// always read conditions/medications/labs — nothing ever wrote them
@@ -631,6 +642,38 @@
 			</div>
 
 			<div class="snapshot-col">
+				<div class="rail-section card-section">
+					<div class="section-head">
+						<h2>Reports ({finalizedReports.length} finalized · {allReports.length} total)</h2>
+						<button type="button" class="tfb-link" onclick={() => (active = 'sessions')}>All reports →</button>
+					</div>
+					{#if !allReports.length}
+						<p class="hint">No reports drafted yet — generate a Client Report or Care Plan inside Consult.</p>
+					{:else}
+						<ul class="compact-list">
+							{#each (finalizedReports.length ? finalizedReports : allReports).slice(0, 5) as d (d.id)}
+								{@const sess = sessionById[d.session_id]}
+								<li class="compact-row">
+									<div class="row-meta">
+										<a href="/practitioner/consult?client={data.client.id}&session={d.session_id}&pane=doc&kind={d.kind}" class="entry-file-link">
+											{DOCUMENT_KIND_LABELS[d.kind] ?? d.kind}
+										</a>
+										<span class="pill" class:final={d.status === 'final'}>{d.status === 'final' ? 'Final' : 'Draft'}</span>
+										{#if sess?.title || sess?.last_question}<span class="hint">{(sess.title ?? sess.last_question).slice(0, 40)}</span>{/if}
+									</div>
+									<div class="row-meta">
+										<span class="hint">{(d.updated_at || d.created_at || '').slice(0, 10)}</span>
+										{#if d.kind === 'client_report' && d.status === 'final'}
+											<a class="pdf-link"
+												href="{PUBLIC_API_BASE}/api/me/clients/{data.client.id}/sessions/{d.session_id}/documents/{d.kind}/pdf"
+												target="_blank" rel="noopener">PDF</a>
+										{/if}
+									</div>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
 
 		<div class="rail-section card-section">
 			<div class="section-head">
@@ -1001,6 +1044,40 @@
 			</div>
 		</div>
 	{:else}
+		<div class="rail-section card-section">
+			<div class="section-head">
+				<h2>Finalized &amp; Draft Reports ({finalizedReports.length} finalized · {allReports.length} total)</h2>
+			</div>
+			{#if !allReports.length}
+				<p class="hint">No reports generated yet — open a consultation to draft and finalize a Client Report.</p>
+			{:else}
+				<ul class="compact-list">
+					{#each allReports as d (d.id)}
+						{@const sess = sessionById[d.session_id]}
+						<li class="compact-row">
+							<div class="row-meta">
+								<a href="/practitioner/consult?client={data.client.id}&session={d.session_id}&pane=doc&kind={d.kind}" class="entry-file-link">
+									{DOCUMENT_KIND_LABELS[d.kind] ?? d.kind}
+								</a>
+								<span class="pill" class:final={d.status === 'final'}>{d.status === 'final' ? 'Final' : 'Draft'}</span>
+								{#if sess?.title || sess?.last_question}
+									<span class="hint">{sess.title ?? sess.last_question}</span>
+								{/if}
+							</div>
+							<div class="row-meta">
+								<span class="hint">{(d.updated_at || d.created_at || '').slice(0, 10)}</span>
+								{#if d.kind === 'client_report' && d.status === 'final'}
+									<a class="pdf-link"
+										href="{PUBLIC_API_BASE}/api/me/clients/{data.client.id}/sessions/{d.session_id}/documents/{d.kind}/pdf"
+										target="_blank" rel="noopener">Download PDF</a>
+								{/if}
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+
 		<div class="rail-section"><h2>Sessions</h2>
 			{#if !data.sessions?.length}
 				<p class="hint">No consultation sessions yet.</p>
