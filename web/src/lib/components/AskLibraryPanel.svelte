@@ -41,6 +41,10 @@
 			<h2>Ask the Library</h2>
 			<p>General questions — no client data</p>
 		</div>
+		<button type="button" class="al-history-btn" onclick={() => askLibrary.open()} title="Open library chat history">
+			<Icon name="history" size={14} />
+			<span>History{#if askLibrary.threads.length} ({askLibrary.threads.length}){/if}</span>
+		</button>
 	</div>
 
 	{#if !askLibrary.threads.length}
@@ -105,6 +109,13 @@
 	}
 	.al-head h2 { font-size: 1.05rem; font-weight: 700; color: var(--ink); letter-spacing: -.01em; margin: 0; }
 	.al-head p { font-size: var(--text-xs); color: var(--muted); margin: .1rem 0 0; }
+	.al-history-btn {
+		margin-left: auto; display: inline-flex; align-items: center; gap: .35rem;
+		border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-2);
+		border-radius: 999px; padding: .35rem .75rem; font-size: var(--text-xs); font-weight: 600;
+		cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: border-color .15s var(--ease), color .15s var(--ease);
+	}
+	.al-history-btn:hover { border-color: var(--accent); color: var(--ink); }
 
 	.al-empty { display: flex; flex-direction: column; gap: var(--space-3); }
 	.example-chip {
